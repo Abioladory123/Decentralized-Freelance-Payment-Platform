@@ -29,10 +29,82 @@ const tokenCache = new Map<string, { token: string; expiresAt: number }>();
 /** In-flight challenges, so two components mounting together share one prompt. */
 const pendingAuth = new Map<string, Promise<string>>();
 
+/** sessionStorage key prefix shared with NotificationsBell and other consumers. */
+const TOKEN_KEY_PREFIX = "auth_token_";
+/** Bumped whenever auth state is cleared so an in-flight challenge cannot restore it. */
+let authEpoch = 0;
+
+export function authTokenStorageKey(address: string): string {
+  return `${TOKEN_KEY_PREFIX}${address}`;
+}
+
+function readStoredToken(address: string): string | null {
+  try {
+    return globalThis.sessionStorage?.getItem(authTokenStorageKey(address)) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredToken(address: string, token: string): void {
+  try {
+    globalThis.sessionStorage?.setItem(authTokenStorageKey(address), token);
+  } catch {
+    // Ignore storage quota or access errors.
+  }
+}
+
+function removeStoredTokens(address?: string): void {
+  try {
+    const storage = globalThis.sessionStorage;
+    if (!storage) return;
+    if (address !== undefined) {
+      storage.removeItem(authTokenStorageKey(address));
+      return;
+    }
+    const keys: string[] = [];
+    for (let i = 0; i < storage.length; i++) {
+      const key = storage.key(i);
+      if (key?.startsWith(TOKEN_KEY_PREFIX)) keys.push(key);
+    }
+    for (const key of keys) storage.removeItem(key);
+  } catch {
+    // Ignore storage access errors.
+  }
+}
+
+/**
+ * Return the cached bearer token for an address, checking both the in-memory
+ * cache and the shared sessionStorage key (used by NotificationsBell).
+ */
+export function getCachedAuthToken(address: string): string | null {
+  const cached = tokenCache.get(address);
+  if (cached) {
+    if (cached.expiresAt > Date.now()) return cached.token;
+    tokenCache.delete(address);
+    removeStoredTokens(address);
+    return null;
+  }
+  const stored = readStoredToken(address);
+  if (stored) {
+    tokenCache.set(address, { token: stored, expiresAt: Date.now() + TOKEN_TTL_MS });
+    return stored;
+  }
+  return null;
+}
+
 /** Drop a cached token (all addresses when called with none). */
 export function clearAuthToken(address?: string): void {
-  if (address === undefined) tokenCache.clear();
-  else tokenCache.delete(address);
+  authEpoch += 1;
+  if (address === undefined) {
+    tokenCache.clear();
+    pendingAuth.clear();
+    removeStoredTokens();
+  } else {
+    tokenCache.delete(address);
+    pendingAuth.delete(address);
+    removeStoredTokens(address);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -55,6 +127,9 @@ export interface SessionExpiredRequest {
   reject: (error: Error) => void;
 }
 
+/** How long concurrent 401 callers wait for re-authentication before giving up. */
+export const SESSION_RECOVERY_TIMEOUT_MS = 2 * 60 * 1000;
+
 /** A pending 401 that is waiting on the user to re-authenticate. */
 interface PendingSessionRequest {
   request: SessionExpiredRequest;
@@ -62,8 +137,16 @@ interface PendingSessionRequest {
   reject: (error: Error) => void;
 }
 
-/** The single in-flight 401 awaiting re-auth; concurrent 401s share one prompt. */
-let pendingSession: PendingSessionRequest | null = null;
+/**
+ * One in-flight recovery shared by every concurrent 401. Each caller keeps its
+ * own retry/reject closures so a single re-auth settles all of them.
+ */
+interface PendingSession {
+  requests: PendingSessionRequest[];
+  timer: ReturnType<typeof setTimeout> | null;
+}
+
+let pendingSession: PendingSession | null = null;
 /** Subscribers notified when a 401 needs re-authentication. */
 const sessionExpiredListeners = new Set<(request: SessionExpiredRequest) => void>();
 
@@ -82,32 +165,65 @@ export function onSessionExpired(
   };
 }
 
-/**
- * Resolve the pending 401 with a fresh token: the original request is retried
- * and its result flows back to the caller that awaited it.
- */
-export async function resolveSessionExpired(token: string): Promise<void> {
-  const pending = pendingSession;
-  if (!pending) return;
-  pendingSession = null;
-  try {
-    pending.resolve(await pending.request.retry(token));
-  } catch (error) {
-    pending.reject(error instanceof Error ? error : new Error(String(error)));
+function finishSession(session: PendingSession): void {
+  if (session.timer !== null) {
+    clearTimeout(session.timer);
+    session.timer = null;
   }
+  if (pendingSession === session) pendingSession = null;
+}
+
+function rejectSession(session: PendingSession, reason: string): void {
+  finishSession(session);
+  const error = new Error(reason);
+  for (const pending of session.requests) pending.reject(error);
 }
 
 /**
- * Abandon the pending 401 (the user dismissed the modal). The original request
- * rejects so callers see a normal failure instead of hanging forever.
+ * Resolve the pending 401s with a fresh token: every original request is
+ * retried once with the new token and its own result flows back to its caller.
+ */
+export async function resolveSessionExpired(token: string): Promise<void> {
+  const session = pendingSession;
+  if (!session) return;
+  finishSession(session);
+  await Promise.all(
+    session.requests.map(async (pending) => {
+      try {
+        pending.resolve(await pending.request.retry(token));
+      } catch (error) {
+        pending.reject(error instanceof Error ? error : new Error(String(error)));
+      }
+    }),
+  );
+}
+
+/**
+ * Abandon every pending 401 (the user dismissed the modal or signed out). All
+ * original requests reject so callers see a normal failure instead of hanging.
  */
 export function rejectSessionExpired(
   reason = "Session expired; please reconnect your wallet.",
 ): void {
-  const pending = pendingSession;
-  if (!pending) return;
-  pendingSession = null;
-  pending.reject(new Error(reason));
+  if (!pendingSession) return;
+  rejectSession(pendingSession, reason);
+}
+
+function withBearer(headers: HeadersInit | undefined, token: string): HeadersInit {
+  if (headers instanceof Headers) {
+    const copy = new Headers(headers);
+    copy.set("Authorization", `Bearer ${token}`);
+    return copy;
+  }
+  if (Array.isArray(headers)) {
+    const entries = headers.filter(([key]) => key.toLowerCase() !== "authorization");
+    entries.push(["Authorization", `Bearer ${token}`]);
+    return entries;
+  }
+  return {
+    ...((headers as Record<string, string> | undefined) ?? {}),
+    Authorization: `Bearer ${token}`,
+  };
 }
 
 /**
@@ -116,7 +232,9 @@ export function rejectSessionExpired(
  *
  * `address` is the wallet whose cached token should be dropped on 401. When it
  * is omitted the whole cache is cleared, which is safe because a 401 means the
- * presented token is no longer accepted.
+ * presented token is no longer accepted. Concurrent 401s all join one pending
+ * session and are settled together; the retried request is a raw fetch so a
+ * repeated 401 surfaces to its caller instead of starting an infinite loop.
  */
 async function fetchWithAuth(
   address: string | undefined,
@@ -133,38 +251,45 @@ async function fetchWithAuth(
     return res;
   }
 
-  // A second 401 while the modal is already open joins the existing prompt.
-  if (pendingSession) {
-    return new Promise<Response>((resolve, reject) => {
-      pendingSession!.request = {
-        url,
-        retry: async (freshToken) => {
-          const retried = await fetch(url, {
-            ...init,
-            headers: { ...(init.headers as Record<string, string>), Authorization: `Bearer ${freshToken}` },
-          });
-          return retried;
-        },
-        reject,
-      };
-      pendingSession!.resolve = resolve as (value: unknown) => void;
+  const retry = async (freshToken: string) =>
+    fetch(url, {
+      ...init,
+      headers: withBearer(init.headers, freshToken),
     });
-  }
 
   return new Promise<Response>((resolve, reject) => {
-    const request: SessionExpiredRequest = {
-      url,
-      retry: async (freshToken) => {
-        const retried = await fetch(url, {
-          ...init,
-          headers: { ...(init.headers as Record<string, string>), Authorization: `Bearer ${freshToken}` },
-        });
-        return retried;
-      },
+    const request: SessionExpiredRequest = { url, retry, reject };
+    const entry: PendingSessionRequest = {
+      request,
+      resolve: resolve as (value: unknown) => void,
       reject,
     };
-    pendingSession = { request, resolve: resolve as (value: unknown) => void, reject };
-    for (const listener of sessionExpiredListeners) listener(request);
+
+    if (pendingSession) {
+      // Join the in-flight prompt instead of overwriting the first caller.
+      pendingSession.requests.push(entry);
+      return;
+    }
+
+    const session: PendingSession = { requests: [entry], timer: null };
+    session.timer = setTimeout(() => {
+      if (pendingSession === session) {
+        rejectSession(
+          session,
+          "Session recovery timed out; please reconnect your wallet.",
+        );
+      }
+    }, SESSION_RECOVERY_TIMEOUT_MS);
+    pendingSession = session;
+
+    for (const listener of sessionExpiredListeners) {
+      try {
+        listener(request);
+      } catch {
+        // A broken listener must not prevent the remaining subscribers from being
+        // notified; the pending request still resolves/rejects via the session.
+      }
+    }
   });
 }
 
@@ -757,12 +882,13 @@ export async function authenticate(
   options: { fresh?: boolean } = {},
 ): Promise<string> {
   if (!options.fresh) {
-    const cached = tokenCache.get(address);
-    if (cached && cached.expiresAt > Date.now()) return cached.token;
+    const cached = getCachedAuthToken(address);
+    if (cached) return cached;
     const inflight = pendingAuth.get(address);
     if (inflight) return inflight;
   }
 
+  const epoch = authEpoch;
   const challenge = (async () => {
     const challengeRes = await fetch(
       `${API_BASE_URL}/api/users/challenge?address=${encodeURIComponent(address)}`,
@@ -780,7 +906,11 @@ export async function authenticate(
     });
     if (!authRes.ok) throw new Error(`Authentication failed (HTTP ${authRes.status})`);
     const { token } = (await authRes.json()) as { token: string };
+    if (epoch !== authEpoch) {
+      throw new Error("Authentication was cancelled because the session was cleared.");
+    }
     tokenCache.set(address, { token, expiresAt: Date.now() + TOKEN_TTL_MS });
+    writeStoredToken(address, token);
     return token;
   })();
 
@@ -790,6 +920,53 @@ export async function authenticate(
   } finally {
     pendingAuth.delete(address);
   }
+}
+
+/** Revoke one bearer token on the backend (POST /api/users/logout). */
+export async function logout(token: string): Promise<void> {
+  const res = await fetch(`${API_BASE_URL}/api/users/logout`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) throw new Error(`Could not log out (HTTP ${res.status})`);
+}
+
+/**
+ * Sign out: best-effort backend revocation of all cached bearer tokens, then
+ * immediately clear every client token cache/storage entry and reject any
+ * pending 401 recovery so no caller keeps hanging with a revoked session.
+ */
+export async function logoutAndClearAuth(address?: string): Promise<void> {
+  const tokens = new Set<string>();
+  if (address !== undefined) {
+    const token = getCachedAuthToken(address);
+    if (token) tokens.add(token);
+  } else {
+    for (const cached of tokenCache.values()) tokens.add(cached.token);
+    try {
+      const storage = globalThis.sessionStorage;
+      if (storage) {
+        for (let i = 0; i < storage.length; i++) {
+          const key = storage.key(i);
+          if (key?.startsWith(TOKEN_KEY_PREFIX)) {
+            const value = storage.getItem(key);
+            if (value) tokens.add(value);
+          }
+        }
+      }
+    } catch {
+      // Ignore storage access errors.
+    }
+  }
+
+  // Start revocation before clearing so the captured token is sent, then clear
+  // client state synchronously (before the first await yields).
+  const revocations = Promise.allSettled(
+    [...tokens].map((token) => logout(token)),
+  );
+  rejectSessionExpired("You have been signed out.");
+  clearAuthToken(address);
+  await revocations;
 }
 
 /** Create the off-chain job record (requires a token from `authenticate`). */

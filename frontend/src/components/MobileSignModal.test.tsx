@@ -2,6 +2,7 @@ import { describe, expect, it, vi, afterEach } from "vitest";
 import { render, screen, cleanup, act, waitFor, fireEvent } from "@testing-library/react";
 import MobileSignModal from "./MobileSignModal";
 import * as stellar from "../lib/stellar";
+import { SubmissionError } from "../lib/errors";
 
 vi.mock("../lib/stellar", () => ({
   generateSep0007Uri: (xdr: string) => `web+stellar:tx?xdr=${encodeURIComponent(xdr)}`,
@@ -107,5 +108,83 @@ describe("MobileSignModal (issue #312, #260)", () => {
     });
 
     expect(onConfirmed).toHaveBeenCalledWith("mocked-hash-12345");
+  });
+
+  it("surfaces on-chain failure result codes and lets the user retry polling", async () => {
+    type PollResult = Awaited<ReturnType<typeof stellar.pollTransaction>>;
+    vi.mocked(stellar.pollTransaction)
+      .mockResolvedValueOnce({
+        status: "FAILED",
+        resultXdr: "AAAAAAAAAGT/////AAAAAAAAAAA=",
+      } as unknown as PollResult)
+      .mockResolvedValueOnce({ status: "SUCCESS" } as PollResult);
+
+    render(<MobileSignModal xdr="test-unsigned-xdr" onClose={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/Transaction failed on-chain \(txFailed\)/i)).toBeTruthy();
+    });
+    expect(screen.getByRole("status").textContent).toContain("txFailed");
+
+    fireEvent.click(screen.getByRole("button", { name: /Retry confirmation check/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/Transaction confirmed on ledger!/i)).toBeTruthy();
+    });
+    expect(stellar.pollTransaction).toHaveBeenCalledTimes(2);
+  });
+
+  it("shows a timeout state with failure guidance and retry instead of swallowing it", async () => {
+    vi.mocked(stellar.pollTransaction).mockRejectedValueOnce(
+      new SubmissionError("poll-timeout", "did not confirm in time", {
+        retryable: true,
+        hash: "mocked-hash-12345",
+      }),
+    );
+
+    render(<MobileSignModal xdr="test-unsigned-xdr" onClose={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/Confirmation timed out/i)).toBeTruthy();
+    });
+    const status = screen.getByRole("status");
+    expect(status.textContent).toMatch(/wallet transaction history/i);
+    expect(screen.getByRole("button", { name: /Retry confirmation check/i })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Copy transaction hash/i })).toBeTruthy();
+  });
+
+  it("surfaces RPC errors from polling", async () => {
+    vi.mocked(stellar.pollTransaction).mockRejectedValueOnce(new Error("RPC 503 overloaded"));
+
+    render(<MobileSignModal xdr="test-unsigned-xdr" onClose={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(screen.getByRole("status").textContent).toContain("RPC 503 overloaded");
+    });
+    expect(screen.getByRole("button", { name: /Retry confirmation check/i })).toBeTruthy();
+  });
+
+  it("aborts polling on unmount and passes polling options", async () => {
+    let receivedSignal: AbortSignal | undefined;
+    vi.mocked(stellar.pollTransaction).mockImplementation(
+      (_hash, _attempts, _delay, options) => {
+        receivedSignal = options?.signal;
+        return new Promise(() => {});
+      },
+    );
+
+    const { unmount } = render(<MobileSignModal xdr="test-unsigned-xdr" onClose={vi.fn()} />);
+    expect(stellar.pollTransaction).toHaveBeenCalledWith(
+      "mocked-hash-12345",
+      40,
+      2000,
+      expect.objectContaining({
+        backoffFactor: 1.5,
+        timeoutMs: expect.any(Number),
+        signal: expect.any(AbortSignal),
+      }),
+    );
+    expect(receivedSignal?.aborted).toBe(false);
+    unmount();
+    expect(receivedSignal?.aborted).toBe(true);
   });
 });

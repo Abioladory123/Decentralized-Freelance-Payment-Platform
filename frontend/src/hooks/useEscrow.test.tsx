@@ -50,7 +50,8 @@ vi.mock("@stellar/stellar-sdk", () => ({
   xdr: {},
 }));
 
-import { ContractReadError } from "../lib/errors";
+import { ContractReadError, SubmissionError } from "../lib/errors";
+import { TransactionBuilder } from "@stellar/stellar-sdk";
 import { useEscrow } from "./useEscrow";
 // The mocked helpers, so we can assert how the arguments are encoded.
 import { scString, scU32, scU64 } from "../lib/stellar";
@@ -87,6 +88,8 @@ beforeEach(() => {
   h.pollTransaction.mockResolvedValue({ status: "SUCCESS" });
   h.wallet.sign.mockReset();
   h.wallet.sign.mockResolvedValue("signed-xdr");
+  vi.mocked(TransactionBuilder.fromXDR).mockReset();
+  vi.mocked(TransactionBuilder.fromXDR).mockImplementation(() => ({}) as never);
 });
 
 afterEach(() => cleanup());
@@ -545,5 +548,260 @@ describe("useEscrow transaction toasts", () => {
     });
 
     expect(screen.queryByLabelText("Transaction notifications")).toBeNull();
+  });
+});
+
+describe("useEscrow submission error classification and retries (issue #508)", () => {
+  it("classifies a rejected wallet signature and does not poll for confirmation", async () => {
+    h.wallet.sign.mockRejectedValueOnce(new Error("User rejected the request"));
+    const { result } = renderEscrow();
+
+    let outcome: unknown = "unset";
+    await act(async () => {
+      outcome = await result.current.releaseMilestone(1n, 0);
+    });
+
+    expect(outcome).toBeUndefined();
+    expect(result.current.error).toBe("The wallet request was cancelled.");
+    expect(result.current.submissionError).toBeInstanceOf(SubmissionError);
+    expect(result.current.submissionError?.kind).toBe("rejected");
+    expect(result.current.lastFailure).toEqual({ kind: "release", code: null });
+    expect(h.sendTransaction).not.toHaveBeenCalled();
+    expect(h.pollTransaction).not.toHaveBeenCalled();
+
+    // Retrying rebuilds with a fresh simulation and then succeeds.
+    await act(async () => {
+      const retried = await result.current.retryLastSubmission();
+      expect(retried).toEqual({ hash: "HASH", result: 0n });
+    });
+    expect(h.buildContractCall).toHaveBeenCalledTimes(2);
+    expect(h.wallet.sign).toHaveBeenCalledTimes(2);
+    expect(h.sendTransaction).toHaveBeenCalledTimes(1);
+    expect(result.current.error).toBeNull();
+  });
+
+  it("preserves network-mismatch guidance as a signing failure", async () => {
+    h.wallet.sign.mockRejectedValueOnce(
+      new Error("Network mismatch: switch your wallet to the network this app uses before signing."),
+    );
+    const { result } = renderEscrow();
+
+    await act(async () => {
+      await result.current.releaseMilestone(1n, 0);
+    });
+
+    expect(result.current.submissionError?.kind).toBe("signing");
+    expect(result.current.error).toContain("Network mismatch");
+    expect(h.sendTransaction).not.toHaveBeenCalled();
+    expect(h.pollTransaction).not.toHaveBeenCalled();
+  });
+
+  it("classifies build/simulation failures without sending or polling", async () => {
+    h.buildContractCall.mockRejectedValueOnce(new Error("HostError: Error(Contract, #8)"));
+    const { result } = renderEscrow();
+
+    await act(async () => {
+      await result.current.releaseMilestone(1n, 0);
+    });
+
+    expect(result.current.submissionError?.kind).toBe("simulation");
+    expect(result.current.submissionError?.contractCode).toBe(8);
+    expect(result.current.error).toBe("The milestone list is invalid.");
+    expect(result.current.lastFailure).toEqual({ kind: "release", code: 8 });
+    expect(h.sendTransaction).not.toHaveBeenCalled();
+    expect(h.pollTransaction).not.toHaveBeenCalled();
+  });
+
+  it("classifies signed transaction assembly failures", async () => {
+    vi.mocked(TransactionBuilder.fromXDR).mockImplementationOnce(() => {
+      throw new Error("invalid envelope");
+    });
+    const { result } = renderEscrow();
+
+    await act(async () => {
+      await result.current.releaseMilestone(1n, 0);
+    });
+
+    expect(result.current.submissionError?.kind).toBe("assembly");
+    expect(result.current.submissionError?.signedXdr).toBe("signed-xdr");
+    expect(h.sendTransaction).not.toHaveBeenCalled();
+    expect(h.pollTransaction).not.toHaveBeenCalled();
+  });
+
+  it("polls only after PENDING is accepted, using backoff and cancellation options", async () => {
+    h.sendTransaction.mockResolvedValueOnce({ status: "PENDING", hash: "ACCEPTED" });
+    const { result } = renderEscrow();
+
+    await act(async () => {
+      const res = await result.current.releaseMilestone(1n, 0);
+      expect(res).toEqual({ hash: "ACCEPTED", result: 0n });
+    });
+
+    expect(h.pollTransaction).toHaveBeenCalledTimes(1);
+    expect(h.pollTransaction).toHaveBeenCalledWith(
+      "ACCEPTED",
+      15,
+      1500,
+      expect.objectContaining({
+        backoffFactor: 2,
+        maxDelayMs: 10000,
+        timeoutMs: expect.any(Number),
+        signal: expect.any(AbortSignal),
+      }),
+    );
+  });
+
+  it("accepts DUPLICATE responses and polls the existing hash", async () => {
+    h.sendTransaction.mockResolvedValueOnce({ status: "DUPLICATE", hash: "DUPHASH" });
+    const { result } = renderEscrow();
+
+    await act(async () => {
+      const res = await result.current.releaseMilestone(1n, 0);
+      expect(res?.hash).toBe("DUPHASH");
+    });
+
+    expect(h.pollTransaction).toHaveBeenCalledWith(
+      "DUPHASH",
+      expect.any(Number),
+      expect.any(Number),
+      expect.any(Object),
+    );
+  });
+
+  it("classifies TRY_AGAIN_LATER as retryable and never polls; retry rebuilds and submits", async () => {
+    h.sendTransaction
+      .mockResolvedValueOnce({ status: "TRY_AGAIN_LATER" })
+      .mockResolvedValueOnce({ status: "PENDING", hash: "HASH2" });
+    const { result } = renderEscrow();
+
+    await act(async () => {
+      await result.current.releaseMilestone(1n, 0);
+    });
+
+    expect(result.current.submissionError?.kind).toBe("try-again-later");
+    expect(result.current.submissionError?.retryable).toBe(true);
+    expect(result.current.error).toMatch(/network is busy/i);
+    expect(h.pollTransaction).not.toHaveBeenCalled();
+
+    await act(async () => {
+      const retried = await result.current.retryLastSubmission();
+      expect(retried?.hash).toBe("HASH2");
+    });
+    expect(h.buildContractCall).toHaveBeenCalledTimes(2);
+    expect(h.sendTransaction).toHaveBeenCalledTimes(2);
+    expect(h.pollTransaction).toHaveBeenCalledTimes(1);
+  });
+
+  it("classifies sendTransaction ERROR with its result code and never polls", async () => {
+    h.sendTransaction.mockResolvedValueOnce({
+      status: "ERROR",
+      errorResult: "txFailed",
+    });
+    const { result } = renderEscrow();
+
+    await act(async () => {
+      await result.current.releaseMilestone(1n, 0);
+    });
+
+    expect(result.current.submissionError?.kind).toBe("send-error");
+    expect(result.current.submissionError?.resultCode).toBe("txFailed");
+    expect(result.current.error).toContain("txFailed");
+    expect(h.pollTransaction).not.toHaveBeenCalled();
+  });
+
+  it("classifies an RPC send failure as network, keeps signed XDR and does not poll", async () => {
+    h.sendTransaction.mockRejectedValueOnce(new Error("fetch failed"));
+    const { result } = renderEscrow();
+
+    await act(async () => {
+      await result.current.releaseMilestone(1n, 0);
+    });
+
+    const failure = result.current.submissionError;
+    expect(failure?.kind).toBe("network");
+    expect(failure?.retryable).toBe(true);
+    expect(failure?.signedXdr).toBe("signed-xdr");
+    expect(failure?.hash).toBe("mock-tx-hash");
+    expect(result.current.error).toMatch(/signed but could not be submitted/i);
+    expect(h.pollTransaction).not.toHaveBeenCalled();
+
+    await act(async () => {
+      const retried = await result.current.resubmitLastSubmission();
+      expect(retried?.hash).toBe("HASH");
+    });
+    expect(h.buildContractCall).toHaveBeenCalledTimes(2);
+    expect(h.sendTransaction).toHaveBeenCalledTimes(2);
+    expect(h.pollTransaction).toHaveBeenCalledTimes(1);
+  });
+
+  it("resumes polling an accepted hash on retry without broadcasting a duplicate", async () => {
+    h.sendTransaction.mockResolvedValueOnce({ status: "PENDING", hash: "ACCEPTED" });
+    h.pollTransaction
+      .mockRejectedValueOnce(
+        new SubmissionError("poll-timeout", "not confirmed", {
+          retryable: true,
+          hash: "ACCEPTED",
+        }),
+      )
+      .mockResolvedValueOnce({ status: "SUCCESS" });
+    const { result } = renderEscrow();
+
+    await act(async () => {
+      await result.current.releaseMilestone(1n, 0);
+    });
+
+    expect(result.current.submissionError?.kind).toBe("poll-timeout");
+    expect(result.current.submissionError?.hash).toBe("ACCEPTED");
+    expect(result.current.error).toMatch(/confirmation timed out/i);
+
+    await act(async () => {
+      const retried = await result.current.retryLastSubmission();
+      expect(retried).toEqual({ hash: "ACCEPTED", result: 0n });
+    });
+    expect(h.buildContractCall).toHaveBeenCalledTimes(1);
+    expect(h.sendTransaction).toHaveBeenCalledTimes(1);
+    expect(h.pollTransaction).toHaveBeenCalledTimes(2);
+    expect(h.pollTransaction).toHaveBeenLastCalledWith(
+      "ACCEPTED",
+      expect.any(Number),
+      expect.any(Number),
+      expect.any(Object),
+    );
+  });
+
+  it("classifies failed on-chain transactions with result codes", async () => {
+    h.sendTransaction.mockResolvedValueOnce({ status: "PENDING", hash: "FAILEDHASH" });
+    h.pollTransaction.mockResolvedValueOnce({
+      status: "FAILED",
+      resultXdr: "AAAAAAAAAGT/////AAAAAAAAAAA=",
+    });
+    const { result } = renderEscrow();
+
+    await act(async () => {
+      await result.current.releaseMilestone(1n, 0);
+    });
+
+    const failure = result.current.submissionError;
+    expect(failure?.kind).toBe("transaction-failed");
+    expect(failure?.resultCode).toBe("txFailed");
+    expect(failure?.hash).toBe("FAILEDHASH");
+    expect(result.current.error).toContain("FAILEDHASH");
+    expect(result.current.error).toContain("txFailed");
+  });
+
+  it("classifies polling network errors and reports retry guidance", async () => {
+    h.sendTransaction.mockResolvedValueOnce({ status: "PENDING", hash: "HASH" });
+    h.pollTransaction.mockRejectedValueOnce(
+      new SubmissionError("network", "socket hang up", { retryable: true, hash: "HASH" }),
+    );
+    const { result } = renderEscrow();
+
+    await act(async () => {
+      await result.current.releaseMilestone(1n, 0);
+    });
+
+    expect(result.current.submissionError?.kind).toBe("network");
+    expect(result.current.submissionError?.hash).toBe("HASH");
+    expect(result.current.error).toMatch(/retry the confirmation check/i);
   });
 });

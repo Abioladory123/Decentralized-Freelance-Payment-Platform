@@ -4,28 +4,11 @@ import { useWallet } from "../hooks/wallet-context";
 import {
   authenticate,
   fetchNotifications,
+  getCachedAuthToken,
   markAllNotificationsRead,
   markNotificationRead,
   type NotificationApi,
 } from "../lib/api";
-
-const TOKEN_KEY_PREFIX = "auth_token_";
-
-function getCachedToken(address: string): string | null {
-  try {
-    return sessionStorage.getItem(`${TOKEN_KEY_PREFIX}${address}`);
-  } catch {
-    return null;
-  }
-}
-
-function setCachedToken(address: string, token: string): void {
-  try {
-    sessionStorage.setItem(`${TOKEN_KEY_PREFIX}${address}`, token);
-  } catch {
-    // Ignore storage quota or access errors
-  }
-}
 
 export default function NotificationsBell() {
   const { publicKey, signMessage } = useWallet();
@@ -35,14 +18,16 @@ export default function NotificationsBell() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const dropdownRef = useRef<HTMLDivElement>(null);
+  const loadSeqRef = useRef(0);
 
   const getValidToken = useCallback(async (): Promise<string | null> => {
     if (!publicKey) return null;
-    let token = getCachedToken(publicKey);
+    // Shared cache with lib/api: clearing auth tokens (logout/account switch)
+    // immediately invalidates what the notification poller may present.
+    let token = getCachedAuthToken(publicKey);
     if (!token) {
       try {
         token = await authenticate(publicKey, signMessage);
-        setCachedToken(publicKey, token);
       } catch (err) {
         console.warn("Notification auth failed:", err);
         return null;
@@ -53,35 +38,48 @@ export default function NotificationsBell() {
 
   const loadNotifications = useCallback(async () => {
     if (!publicKey) return;
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     setError(null);
     try {
       const token = await getValidToken();
+      if (seq !== loadSeqRef.current) return;
       if (!token) {
         setLoading(false);
         return;
       }
       const data = await fetchNotifications(token);
+      if (seq !== loadSeqRef.current) return;
       setNotifications(data.notifications);
       setUnreadCount(data.unreadCount);
     } catch (err) {
+      if (seq !== loadSeqRef.current) return;
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) setLoading(false);
     }
   }, [publicKey, getValidToken]);
 
   useEffect(() => {
+    // Account switch/disconnect must not leave the previous account's data or
+    // error visible while the new token is being established, and any in-flight
+    // response from the previous account must be ignored.
+    loadSeqRef.current += 1;
+    setNotifications([]);
+    setUnreadCount(0);
+    setError(null);
+    setLoading(false);
     if (publicKey) {
       void loadNotifications();
       // Poll every 15 seconds while connected
       const interval = setInterval(() => {
         void loadNotifications();
       }, 15000);
-      return () => clearInterval(interval);
+      return () => {
+        clearInterval(interval);
+        loadSeqRef.current += 1;
+      };
     } else {
-      setNotifications([]);
-      setUnreadCount(0);
       setIsOpen(false);
     }
   }, [publicKey, loadNotifications]);

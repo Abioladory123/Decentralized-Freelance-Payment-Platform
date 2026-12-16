@@ -29,6 +29,7 @@ describe("WalletPicker accessibility (issue #260)", () => {
           isAvailable: async () => true,
           connect: async () => "GCLIENT",
           signTransaction: async () => "",
+          canVerifyNetwork: false,
         },
         available: true,
       },

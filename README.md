@@ -268,6 +268,16 @@ LOBSTR adapters (`frontend/src/lib/wallets.ts`); both sign transactions and
 SEP-53 messages, and adding another provider only means implementing the
 adapter interface.
 
+Network checks before signing depend on what the wallet exposes: Freighter
+reports its active network passphrase and supports account/network/disconnect
+events, while LOBSTR exposes neither, so the app asks for explicit confirmation
+before every LOBSTR signature and documents that limitation in the adapter.
+Transactions can also be signed on mobile through a SEP-0007
+`web+stellar:tx` QR/link (`frontend/src/components/MobileSignModal.tsx`); the
+URI includes the transaction XDR, signer public key, active network passphrase
+and optional callback/return metadata that LOBSTR and Solar-compatible wallets
+understand.
+
 | Route | Page | Purpose |
 |-------|------|---------|
 | `/` | `Dashboard` | Filterable by status and skill tag, paginated job list, plus bookmarks and a saved-only view |

@@ -29,6 +29,59 @@ function rawMessage(error: unknown): string {
   }
 }
 
+/** Machine-readable classification for a failed transaction submission. */
+export type SubmissionFailureKind =
+  | "signing"
+  | "rejected"
+  | "simulation"
+  | "assembly"
+  | "network"
+  | "try-again-later"
+  | "send-error"
+  | "transaction-failed"
+  | "poll-timeout";
+
+export interface SubmissionErrorDetails {
+  retryable?: boolean;
+  hash?: string;
+  resultCode?: string;
+  signedXdr?: string;
+  /** Contract discriminant when the failure came from a contract call. */
+  contractCode?: number | null;
+  cause?: unknown;
+}
+
+/**
+ * A classified failure from the build → sign → submit → poll pipeline.
+ * Callers can distinguish wallet rejections and simulation failures from
+ * transient RPC problems and on-chain transaction failures.
+ */
+export class SubmissionError extends Error {
+  readonly kind: SubmissionFailureKind;
+  readonly retryable: boolean;
+  readonly hash?: string;
+  readonly resultCode?: string;
+  readonly signedXdr?: string;
+  readonly contractCode?: number | null;
+  readonly cause?: unknown;
+
+  constructor(
+    kind: SubmissionFailureKind,
+    message: string,
+    details: SubmissionErrorDetails = {},
+  ) {
+    super(message);
+    this.name = "SubmissionError";
+    this.kind = kind;
+    this.retryable = details.retryable ?? false;
+    this.hash = details.hash;
+    this.resultCode = details.resultCode;
+    this.signedXdr = details.signedXdr;
+    this.contractCode = details.contractCode;
+    this.cause = details.cause;
+  }
+}
+
 /** Preserve the contract that rejected a write, including two-step dispute flows. */
 export class ContractCallError extends Error {
   readonly contract: ContractErrorContract;
@@ -46,12 +99,17 @@ export class ContractCallError extends Error {
  * Never display unrecognized SDK text or stack traces, and never throw.
  */
 export function friendlyError(error: unknown, contract: ContractErrorContract = "escrow"): string {
+  if (error instanceof SubmissionError) return error.message;
   const raw = rawMessage(error);
   const code = parseContractErrorCode(raw);
   if (code !== null) return CONTRACT_MESSAGES[contract][code] ?? UNKNOWN_ERROR_MESSAGE;
 
   if (/^wallet not connected$/i.test(raw.trim())) return "Connect your wallet and try again.";
-  if (/^(?:user |request )?(?:rejected|declined|denied)(?: (?:the )?(?:request|transaction|signature))?\.?$/i.test(raw.trim())) {
+  if (/^(?:network mismatch|signing cancelled):/i.test(raw.trim())) return raw.trim();
+  if (
+    /\b(?:user|wallet|signer|extension|request)\b.*\b(?:rejected|declined|denied|cancell?ed)\b/i.test(raw) ||
+    /\b(?:rejected|declined|denied|cancell?ed)\s+(?:the\s+)?(?:request|transaction|signature|signing|access|message)\b/i.test(raw)
+  ) {
     return "The wallet request was cancelled.";
   }
   if (/^(?:failed to fetch|fetch failed|network error)$/i.test(raw.trim())) {

@@ -189,4 +189,27 @@ describe("NotificationsBell component (#66)", () => {
       expect(screen.queryByText("Mark all as read")).toBeNull();
     });
   });
+
+  it("does not present a stale token after auth storage is cleared", async () => {
+    const address = mockWallet.publicKey;
+    sessionStorage.setItem(api.authTokenStorageKey(address), "stale-token");
+    api.clearAuthToken();
+
+    vi.mocked(api.fetchNotifications).mockResolvedValue({
+      notifications: [],
+      unreadCount: 0,
+    });
+
+    render(
+      <BrowserRouter>
+        <NotificationsBell />
+      </BrowserRouter>,
+    );
+
+    await waitFor(() => {
+      expect(api.authenticate).toHaveBeenCalledWith(address, mockWallet.signMessage);
+      expect(api.fetchNotifications).toHaveBeenCalledWith("token_abc");
+    });
+    expect(sessionStorage.getItem(api.authTokenStorageKey(address))).toBeNull();
+  });
 });

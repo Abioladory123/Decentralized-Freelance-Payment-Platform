@@ -36,6 +36,16 @@ export interface SignTransactionOptions {
   address?: string;
 }
 
+/** Wallet events a provider can subscribe to when the extension exposes them. */
+export interface WalletEventHandlers {
+  /** The active account changed (or was disconnected when null). */
+  onAccountChanged(address: string | null): void;
+  /** The extension disconnected the site. */
+  onDisconnect(): void;
+  /** The wallet's selected network passphrase changed, when known. */
+  onNetworkChanged?(networkPassphrase: string): void;
+}
+
 export interface WalletAdapter {
   id: WalletId;
   /** Human-readable name shown in the picker. */
@@ -52,6 +62,14 @@ export interface WalletAdapter {
   signMessage?(message: string, address?: string): Promise<string>;
   /** Passphrase of the network the wallet is configured for, when exposed. */
   getNetwork?(): Promise<string>;
+  /**
+   * Whether `getNetwork()` can actually verify the wallet's network. Adapters
+   * for wallets that do not expose it set this to false so the provider can
+   * require explicit confirmation instead of signing blindly.
+   */
+  canVerifyNetwork: boolean;
+  /** Subscribe to account/disconnect/network events when the wallet exposes them. */
+  subscribe?(handlers: WalletEventHandlers): () => void;
 }
 
 export interface DetectedWallet {
@@ -76,6 +94,13 @@ export interface FreighterApi {
   ): Promise<{ signature: string } | string>;
   /** The network the extension is currently set to. */
   getNetwork?(): Promise<{ network: string; networkPassphrase: string }>;
+  /** Optional account/network event hooks exposed by newer extensions. */
+  onAccountChanged?(listener: (address?: string | null) => void): (() => void) | void;
+  onAccountChange?(listener: (address?: string | null) => void): (() => void) | void;
+  onDisconnect?(listener: () => void): (() => void) | void;
+  onNetworkChanged?(
+    listener: (network?: { networkPassphrase?: string } | string) => void,
+  ): (() => void) | void;
 }
 
 declare global {
@@ -126,6 +151,34 @@ export const freighterAdapter: WalletAdapter = {
     }
     return (await api.getNetwork()).networkPassphrase;
   },
+  canVerifyNetwork: true,
+  subscribe(handlers) {
+    const api = freighter();
+    if (!api) return () => {};
+    const cleanups: Array<() => void> = [];
+    const onAccount = api.onAccountChanged ?? api.onAccountChange;
+    if (typeof onAccount === "function") {
+      const unsubscribe = onAccount.call(api, (address) => {
+        handlers.onAccountChanged(address ?? null);
+      });
+      if (typeof unsubscribe === "function") cleanups.push(unsubscribe);
+    }
+    if (typeof api.onDisconnect === "function") {
+      const unsubscribe = api.onDisconnect.call(api, () => handlers.onDisconnect());
+      if (typeof unsubscribe === "function") cleanups.push(unsubscribe);
+    }
+    if (typeof api.onNetworkChanged === "function") {
+      const unsubscribe = api.onNetworkChanged.call(api, (network) => {
+        const passphrase =
+          typeof network === "string" ? network : network?.networkPassphrase;
+        if (passphrase) handlers.onNetworkChanged?.(passphrase);
+      });
+      if (typeof unsubscribe === "function") cleanups.push(unsubscribe);
+    }
+    return () => {
+      for (const cleanup of cleanups) cleanup();
+    };
+  },
 };
 
 // ---------------------------------------------------------------------------
@@ -171,6 +224,11 @@ export const lobstrAdapter: WalletAdapter = {
     if (!result) throw rejected("message signing");
     return result.signedMessage;
   },
+  // LOBSTR's signer extension API only reports the chain id (`stellar`), not
+  // which Stellar network (testnet/public) the wallet is bound to, and exposes
+  // no event hooks. The provider therefore cannot verify the passphrase and
+  // requires an explicit user confirmation before every signature.
+  canVerifyNetwork: false,
 };
 
 // ---------------------------------------------------------------------------

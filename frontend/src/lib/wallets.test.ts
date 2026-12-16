@@ -174,3 +174,80 @@ describe("detectWallets", () => {
     expect(detected.every((w) => w.available)).toBe(true);
   });
 });
+
+describe("adapter network verification and events (issue #506)", () => {
+  it("declares that Freighter can verify its network while LOBSTR cannot", () => {
+    expect(freighterAdapter.canVerifyNetwork).toBe(true);
+    expect(lobstrAdapter.canVerifyNetwork).toBe(false);
+    expect(lobstrAdapter.getNetwork).toBeUndefined();
+  });
+
+  it("subscribes to Freighter account, network and disconnect events and cleans up", () => {
+    const accountCleanup = vi.fn();
+    const disconnectCleanup = vi.fn();
+    const networkCleanup = vi.fn();
+    let onAccount: ((address?: string | null) => void) | undefined;
+    let onDisconnect: (() => void) | undefined;
+    let onNetwork: ((network?: { networkPassphrase?: string } | string) => void) | undefined;
+    injectFreighter({
+      getPublicKey: vi.fn(),
+      onAccountChanged: vi.fn((callback: (address?: string | null) => void) => {
+        onAccount = callback;
+        return accountCleanup;
+      }),
+      onDisconnect: vi.fn((callback: () => void) => {
+        onDisconnect = callback;
+        return disconnectCleanup;
+      }),
+      onNetworkChanged: vi.fn(
+        (callback: (network?: { networkPassphrase?: string } | string) => void) => {
+          onNetwork = callback;
+          return networkCleanup;
+        },
+      ),
+    });
+    const handlers = {
+      onAccountChanged: vi.fn(),
+      onDisconnect: vi.fn(),
+      onNetworkChanged: vi.fn(),
+    };
+
+    const cleanup = freighterAdapter.subscribe?.(handlers);
+    expect(cleanup).toBeTypeOf("function");
+
+    onAccount?.("GFRIEND");
+    onAccount?.(undefined);
+    onDisconnect?.();
+    onNetwork?.({ networkPassphrase: PASSPHRASE });
+    onNetwork?.(PASSPHRASE);
+
+    expect(handlers.onAccountChanged).toHaveBeenNthCalledWith(1, "GFRIEND");
+    expect(handlers.onAccountChanged).toHaveBeenNthCalledWith(2, null);
+    expect(handlers.onDisconnect).toHaveBeenCalledTimes(1);
+    expect(handlers.onNetworkChanged).toHaveBeenCalledTimes(2);
+    expect(handlers.onNetworkChanged).toHaveBeenCalledWith(PASSPHRASE);
+
+    cleanup?.();
+    expect(accountCleanup).toHaveBeenCalled();
+    expect(disconnectCleanup).toHaveBeenCalled();
+    expect(networkCleanup).toHaveBeenCalled();
+  });
+
+  it("handles Freighter versions that only expose legacy account change hooks", () => {
+    const handlers = {
+      onAccountChanged: vi.fn(),
+      onDisconnect: vi.fn(),
+    };
+    let legacy: ((address?: string | null) => void) | undefined;
+    injectFreighter({
+      getPublicKey: vi.fn(),
+      onAccountChange: vi.fn((callback: (address?: string | null) => void) => {
+        legacy = callback;
+      }),
+    });
+
+    freighterAdapter.subscribe?.(handlers);
+    legacy?.("GLEGACY");
+    expect(handlers.onAccountChanged).toHaveBeenCalledWith("GLEGACY");
+  });
+});

@@ -28,7 +28,8 @@ export interface WalletContextValue {
    * (`null` if the user cancels).
    */
   connect: (walletId?: WalletId) => Promise<string | null>;
-  disconnect: () => void;
+  /** Disconnect and best-effort revoke the backend session. */
+  disconnect: () => Promise<void>;
   sign: (xdr: string) => Promise<string>;
   /** Sign a message per SEP-53; returns the base64 signature. */
   signMessage: (message: string) => Promise<string>;
@@ -40,4 +41,9 @@ export function useWallet(): WalletContextValue {
   const ctx = useContext(WalletContext);
   if (!ctx) throw new Error("useWallet must be used within a WalletProvider");
   return ctx;
+}
+
+/** Non-throwing variant for components that can render outside a provider (tests/stories). */
+export function useOptionalWallet(): WalletContextValue | null {
+  return useContext(WalletContext);
 }
