@@ -970,7 +970,11 @@ export async function logoutAndClearAuth(address?: string): Promise<void> {
 }
 
 /** Create the off-chain job record (requires a token from `authenticate`). */
-export async function createJob(input: CreateJobInput, token: string): Promise<JobApi> {
+export async function createJob(
+  input: CreateJobInput,
+  token: string,
+  idempotencyKey?: string,
+): Promise<JobApi> {
   const res = await fetchWithAuth(
     undefined,
     `${API_BASE_URL}/api/jobs`,
