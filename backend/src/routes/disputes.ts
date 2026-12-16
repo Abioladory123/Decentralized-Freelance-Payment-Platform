@@ -64,6 +64,7 @@ import { requireAuth } from "../middleware/auth";
 import { validate } from "../middleware/validate";
 import { AppError } from "../middleware/errorHandler";
 import { notifyDisputeOpened } from "../lib/notifications";
+import { buildApprovalProgress } from "../lib/disputeStatus";
 
 export const disputesRouter = Router();
 
@@ -243,7 +244,10 @@ disputesRouter.get("/:id", async (req, res, next) => {
       include: { job: true },
     });
     if (!dispute) throw new AppError(404, "Dispute not found");
-    res.json(dispute);
+    res.json({
+      ...dispute,
+      approvalProgress: buildApprovalProgress(dispute as any),
+    });
   } catch (err) {
     next(err);
   }

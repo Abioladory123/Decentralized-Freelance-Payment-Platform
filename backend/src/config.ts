@@ -53,6 +53,13 @@ const schema = z.object({
   // Dead letter background retry settings (issue #245)
   DEAD_LETTER_RETRY_INTERVAL_MS: z.coerce.number().int().positive().default(300_000),
   DEAD_LETTER_MAX_ATTEMPTS: z.coerce.number().int().positive().default(5),
+  // Indexer leader lease settings (issue #504).
+  INDEXER_LEASE_TTL_MS: z.coerce.number().int().positive().default(30_000),
+  INDEXER_LEASE_HEARTBEAT_MS: z.coerce.number().int().positive().default(10_000),
+  // Reconciliation job settings (issue #503).
+  RECONCILIATION_INTERVAL_MS: z.coerce.number().int().min(0).default(5 * 60 * 1000),
+  RECONCILIATION_MAX_AGE_MS: z.coerce.number().int().positive().default(15 * 60 * 1000),
+  RECONCILIATION_MISMATCH_ALERT_THRESHOLD: z.coerce.number().int().nonnegative().default(1),
   // SMTP Email Provider settings (issue #247)
   SMTP_HOST: z.string().default(""),
   SMTP_PORT: z.coerce.number().int().positive().default(587),

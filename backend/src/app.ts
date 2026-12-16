@@ -204,6 +204,9 @@ export async function createApp() {
       });
     }
 
+    const reconciliation = await getHealthReconciliation();
+    const reconciliationStatus = reconciliation.status === "never_run" ? {} : { reconciliation };
+
     // Also check indexer staleness: if cursor hasn't advanced recently,
     // return degraded status even if indexer is running
     const indexerStale = await checkIndexerStaleness();
@@ -214,7 +217,28 @@ export async function createApp() {
         indexer: false,
         rpc: true,
         ...replicationStatus,
+        ...reconciliationStatus,
         message: "Indexer has not advanced recently",
+      });
+    }
+
+    if (
+      reconciliationStatus.reconciliation &&
+      (reconciliation.status === "degraded" || reconciliation.status === "stale")
+    ) {
+      return res.status(200).json({
+        status: "degraded",
+        db: true,
+        indexer: true,
+        rpc: true,
+        ...replicationStatus,
+        ...reconciliationStatus,
+        message:
+          reconciliation.lastStatus === "FAILED"
+            ? "Reconciliation last run failed"
+            : reconciliation.status === "stale"
+              ? "Reconciliation has not run recently"
+              : `Reconciliation reported ${reconciliation.mismatchCount} mismatch(es)`,
       });
     }
 
@@ -224,6 +248,7 @@ export async function createApp() {
       indexer: true,
       rpc: true,
       ...replicationStatus,
+      ...reconciliationStatus,
     });
   };
 
@@ -269,6 +294,15 @@ async function checkIndexerStaleness(): Promise<boolean> {
   } catch {
     // If we can't read the cursor, assume stale (conservative)
     return true;
+  }
+}
+
+async function getHealthReconciliation() {
+  try {
+    const { getReconciliationStatus } = await import("./lib/reconciliation");
+    return await getReconciliationStatus();
+  } catch {
+    return { status: "never_run" } as any;
   }
 }
 
