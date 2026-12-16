@@ -54,7 +54,7 @@ import { ContractReadError, SubmissionError } from "../lib/errors";
 import { TransactionBuilder } from "@stellar/stellar-sdk";
 import { useEscrow } from "./useEscrow";
 // The mocked helpers, so we can assert how the arguments are encoded.
-import { scString, scU32, scU64 } from "../lib/stellar";
+import { scI128, scString, scU32, scU64 } from "../lib/stellar";
 import { ToastProvider } from "./ToastProvider";
 import Toaster from "../components/Toaster";
 

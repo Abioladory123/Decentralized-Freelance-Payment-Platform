@@ -61,6 +61,7 @@ import { buildTx } from "../lib/soroban";
 import { isListed } from "../lib/access";
 import { getArbitratorPanel } from "../lib/arbitratorPanel";
 import { requireAuth } from "../middleware/auth";
+import { idempotency } from "../middleware/idempotency";
 import { validate } from "../middleware/validate";
 import { AppError } from "../middleware/errorHandler";
 import { notifyDisputeOpened } from "../lib/notifications";
@@ -495,7 +496,7 @@ export const resolveSchema = z.object({
   freelancerShare: z.number().min(0),
 });
 
-disputesRouter.post("/:id/resolve", requireAuth, validate(resolveSchema), async (req, res, next) => {
+disputesRouter.post("/:id/resolve", requireAuth, idempotency(), validate(resolveSchema), async (req, res, next) => {
   try {
     const { clientShare, freelancerShare } = req.body as z.infer<typeof resolveSchema>;
 
@@ -523,6 +524,9 @@ disputesRouter.post("/:id/resolve", requireAuth, validate(resolveSchema), async 
         409,
         "Dispute is not on-chain yet: call POST /api/disputes/:id/raise, submit it, then POST /:id/sync",
       );
+    }
+    if (dispute.status === "RESOLVED" || dispute.status === "REFUNDED") {
+      throw new AppError(409, "Dispute is already resolved");
     }
 
     // Build dispute.arbitrate tx. The shares are whole units of the job's

@@ -26,6 +26,9 @@ import { milestonesRouter } from "./routes/milestones";
 import { webhooksRouter } from "./routes/webhooks";
 import { adminIndexerRouter } from "./routes/adminIndexer";
 import { messagesRouter } from "./routes/messages";
+import { configureMessageBus } from "./lib/messageBus";
+import { configureStreamTicketStore } from "./lib/streamTickets";
+import { redactSensitiveUrl } from "./lib/logRedaction";
 import { tracingMiddleware } from "./lib/tracing";
 import { metricsMiddleware } from "./lib/metrics";
 import { metricsRouter } from "./routes/metrics";
@@ -55,7 +58,7 @@ export function requestLogger(): RequestHandler {
           event: "http_request",
           ...(traceId ? { traceId } : {}),
           method: req.method,
-          path: req.originalUrl,
+          path: redactSensitiveUrl(req.originalUrl),
           status: res.statusCode,
           durationMs: Number(durationMs.toFixed(3)),
         }),
@@ -120,6 +123,18 @@ export async function createApp() {
         socketReconnectIntervalMs: config.REDIS_SOCKET_RECONNECT_INTERVAL_MS,
       });
       redisStore = new RedisStore({ client });
+      configureStreamTicketStore(client);
+      try {
+        const { client: subscriber } = await createRedisClient(config.REDIS_URL, {
+          socketTimeoutMs: config.REDIS_SOCKET_TIMEOUT_MS,
+          socketReconnectIntervalMs: config.REDIS_SOCKET_RECONNECT_INTERVAL_MS,
+        });
+        configureMessageBus(client, subscriber);
+        console.log("[App] Redis SSE ticket store and pub/sub initialized");
+      } catch (err) {
+        configureMessageBus(client);
+        console.error("[App] Redis SSE pub/sub failed, using local fan-out:", err);
+      }
       console.log("[App] Redis rate limiter initialized");
     } else {
       console.log("[App] Using in-memory rate limiter (REDIS_URL not set)");

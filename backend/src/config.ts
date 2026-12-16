@@ -95,6 +95,13 @@ const schema = z.object({
   // Redis connection timeout and retry settings
   REDIS_SOCKET_TIMEOUT_MS: z.coerce.number().int().positive().default(5000),
   REDIS_SOCKET_RECONNECT_INTERVAL_MS: z.coerce.number().int().positive().default(1000),
+  // SSE stream hardening (issue #510): one-time ticket lifetime, heartbeat,
+  // periodic session revalidation, and per-process connection caps.
+  SSE_TICKET_TTL_SECONDS: z.coerce.number().int().positive().default(60),
+  SSE_HEARTBEAT_INTERVAL_MS: z.coerce.number().int().positive().default(15_000),
+  SSE_AUTH_REVALIDATION_INTERVAL_MS: z.coerce.number().int().positive().default(30_000),
+  SSE_MAX_CONNECTIONS: z.coerce.number().int().positive().default(1000),
+  SSE_MAX_CONNECTIONS_PER_USER: z.coerce.number().int().positive().default(5),
   // Frontend URL for email verification links (issue #233)
   FRONTEND_URL: z.string().url().default("http://localhost:3001"),
   // Safely expose Swagger UI / OpenAPI docs in staging environments (issue #263)
