@@ -32,6 +32,8 @@ import { AppError } from "../middleware/errorHandler";
 
 /** The single RPC client for the configured Soroban network. */
 export const sorobanServer = new SorobanRpc.Server(config.SOROBAN_RPC_URL);
+/** Alias kept for callers that expect the RPC client as `server`. */
+export const server = sorobanServer;
 
 /**
  * Check connectivity and responsiveness of the configured Soroban RPC endpoint (issue #268).

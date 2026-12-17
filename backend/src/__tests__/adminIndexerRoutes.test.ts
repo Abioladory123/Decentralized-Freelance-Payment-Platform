@@ -72,7 +72,7 @@ beforeEach(() => {
   h.restore.mockReset();
   h.dispatch.mockReset();
   h.userFindUnique.mockReset();
-  h.userFindUnique.mockResolvedValue({ id: "auth_user", sessions: [] });
+  h.userFindUnique.mockResolvedValue({ id: "auth_user", sessions: [{ tokenVersion: 0 }] });
 });
 
 async function tokenFor(address: string): Promise<string> {

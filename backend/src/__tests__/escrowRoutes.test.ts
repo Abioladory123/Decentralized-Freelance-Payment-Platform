@@ -65,6 +65,10 @@ vi.mock("../db", () => ({
   },
 }));
 
+vi.mock("../lib/escrowOnChain", () => ({
+  readEscrowOnChain: (...args: unknown[]) => h.readEscrow(...args),
+}));
+
 vi.mock("../lib/escrowArgs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../lib/escrowArgs")>();
   return {
@@ -145,7 +149,7 @@ beforeEach(() => {
   h.buildCreateArgs.mockReset();
   h.readEscrow.mockReset();
   // `requireAuth` loads the caller's current session before the request handler.
-  h.user.findUnique.mockResolvedValue({ id: "auth_user", sessions: [] });
+  h.user.findUnique.mockResolvedValue({ id: "auth_user", sessions: [{ tokenVersion: 0 }] });
 });
 
 /** A bearer token the `requireAuth` middleware accepts for `address`. */
@@ -335,16 +339,29 @@ describe("POST /api/escrow/sync/:jobId — escrowId validation", () => {
   });
 
   it("records a well-formed id", async () => {
-    h.job.findUnique.mockResolvedValue({ id: "job_1", client: { stellarAddress: CLIENT } });
-    h.job.update.mockResolvedValue({ id: "job_1", escrowId: 7n, status: FUNDED_JOB_STATUS });
+    h.job.findUnique.mockResolvedValue({
+      id: "job_1",
+      asset: "XLM",
+      client: { stellarAddress: CLIENT },
+      milestones: [{ index: 0, amount: { toString: () => "0.1" } }],
+    });
+    h.readEscrow.mockResolvedValue({
+      client: CLIENT,
+      token: process.env.XLM_CONTRACT_ID,
+      status: "Funded",
+      milestones: [{ amount: 1_000_000n }],
+    });
+    h.job.findFirst.mockResolvedValue(null);
+    h.job.updateMany.mockResolvedValue({ count: 1 });
 
     const res = await post("/sync/job_1", { escrowId: 7 });
 
     expect(res.status).toBe(200);
-    expect(h.job.update).toHaveBeenCalledWith({
-      where: { id: "job_1" },
-      data: { escrowId: 7n, status: FUNDED_JOB_STATUS },
-    });
+    expect(h.job.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: { escrowId: 7n, status: FUNDED_JOB_STATUS },
+      }),
+    );
     // The response the client sees carries the same status the indexer's
     // `funded` handler writes, so a subsequent indexer pass is a no-op (#43).
     expect(res.body.status).toBe("ACTIVE");
@@ -352,11 +369,23 @@ describe("POST /api/escrow/sync/:jobId — escrowId validation", () => {
 
   it("agrees with the indexer's funded handler on one status", async () => {
     // Simulates the event arriving after the sync: the job must not flip.
-    h.job.findUnique.mockResolvedValue({ id: "job_1", client: { stellarAddress: CLIENT } });
-    h.job.update.mockResolvedValue({ id: "job_1", escrowId: 7n, status: "ACTIVE" });
+    h.job.findUnique.mockResolvedValue({
+      id: "job_1",
+      asset: "XLM",
+      client: { stellarAddress: CLIENT },
+      milestones: [{ index: 0, amount: { toString: () => "0.1" } }],
+    });
+    h.readEscrow.mockResolvedValue({
+      client: CLIENT,
+      token: process.env.XLM_CONTRACT_ID,
+      status: "Funded",
+      milestones: [{ amount: 1_000_000n }],
+    });
+    h.job.findFirst.mockResolvedValue(null);
+    h.job.updateMany.mockResolvedValue({ count: 1 });
 
     await post("/sync/job_1", { escrowId: 7 });
-    const synced = h.job.update.mock.calls.at(-1)?.[0].data.status;
+    const synced = h.job.updateMany.mock.calls.at(-1)?.[0].data.status;
 
     const updateMany = vi.fn().mockResolvedValue({ count: 1 });
     const store = { job: { updateMany } } as unknown as IndexerStore;
@@ -388,7 +417,7 @@ describe("POST /api/escrow/sync/:jobId — on-chain verification (issue #495)", 
   const onChainEscrow = {
     client: CLIENT,
     freelancer: FREELANCER,
-    token: ESCROW_CONTRACT,
+    token: process.env.XLM_CONTRACT_ID,
     status: "Funded",
     milestones: [
       { amount: 1_000_000n },

@@ -29,6 +29,7 @@ export const KNOWN_EVENTS = new Set([
   "milestones_updated",
   "milestone_released",
   "milestone_reclaimed",
+  "milestone_refunded",
   "cancelled",
   "dispute_opened",
   "dispute_bond_updated",

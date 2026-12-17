@@ -82,7 +82,7 @@ beforeEach(() => {
   // `requireAuth` asks for the caller's session; the save/unsave handlers ask
   // for the caller's row. Distinguish the two by the `select` shape.
   h.user.findUnique.mockImplementation(({ select }: { select?: { sessions?: unknown } }) =>
-    Promise.resolve(select?.sessions ? { id: "user_client", sessions: [] } : { id: "user_client" }),
+    Promise.resolve(select?.sessions ? { id: "user_client", sessions: [{ tokenVersion: 0 }] } : { id: "user_client" }),
   );
   h.job.findUnique.mockResolvedValue({ id: "job_1" });
 });
@@ -326,7 +326,7 @@ describe("POST /api/jobs/:id/save", () => {
     // Authentication still succeeds (the token is valid); it is the save handler
     // that has no row to key the bookmark on.
     h.user.findUnique.mockImplementation(({ select }: { select?: { sessions?: unknown } }) =>
-      Promise.resolve(select?.sessions ? { id: "user_client", sessions: [] } : null),
+      Promise.resolve(select?.sessions ? { id: "user_client", sessions: [{ tokenVersion: 0 }] } : null),
     );
 
     const res = await sendWithToken("POST", "/job_1/save", CLIENT);

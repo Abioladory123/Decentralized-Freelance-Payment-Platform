@@ -95,7 +95,7 @@ describe("PUT /api/jobs/:id/assign", () => {
       ({ where, select }: { where: { stellarAddress: string }; select?: { sessions?: unknown } }) =>
         Promise.resolve(
           select?.sessions
-            ? { id: `auth_${where.stellarAddress}`, sessions: [] }
+            ? { id: `auth_${where.stellarAddress}`, sessions: [{ tokenVersion: 0 }] }
             : null,
         ),
     );
@@ -245,7 +245,7 @@ describe("PUT /api/jobs/:id/assign", () => {
     });
     db.user.findUnique.mockImplementation(
       ({ select }: { select?: { sessions?: unknown } }) =>
-        Promise.resolve(select?.sessions ? { id: "auth_client", sessions: [] } : null),
+        Promise.resolve(select?.sessions ? { id: "auth_client", sessions: [{ tokenVersion: 0 }] } : null),
     );
     const token = await tokenFor(CLIENT);
 
@@ -275,7 +275,7 @@ describe("PUT /api/jobs/:id/assign", () => {
       ({ select }: { select?: { sessions?: unknown } }) =>
         Promise.resolve(
           select?.sessions
-            ? { id: "auth_client", sessions: [] }
+            ? { id: "auth_client", sessions: [{ tokenVersion: 0 }] }
             : { id: "freelancer_user_id", stellarAddress: FREELANCER },
         ),
     );
@@ -315,7 +315,7 @@ describe("PUT /api/jobs/:id/assign", () => {
       ({ select }: { select?: { sessions?: unknown } }) =>
         Promise.resolve(
           select?.sessions
-            ? { id: "auth_client", sessions: [] }
+            ? { id: "auth_client", sessions: [{ tokenVersion: 0 }] }
             : { id: "freelancer_user_id", stellarAddress: FREELANCER },
         ),
     );
@@ -344,7 +344,7 @@ describe("PUT /api/jobs/:id/assign", () => {
       ({ select }: { select?: { sessions?: unknown } }) =>
         Promise.resolve(
           select?.sessions
-            ? { id: "auth_client", sessions: [] }
+            ? { id: "auth_client", sessions: [{ tokenVersion: 0 }] }
             : { id: "freelancer_user_id", stellarAddress: FREELANCER },
         ),
     );

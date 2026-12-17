@@ -13,6 +13,18 @@ const h = vi.hoisted(() => ({
   userFindUnique: vi.fn(),
 }));
 
+vi.mock("../middleware/auth", () => ({
+  requireAuth: (req: any, res: any, next: any) => {
+    const userId = req.headers["x-test-user"];
+    if (typeof userId !== "string" || userId.length === 0) {
+      return res.status(401).json({ error: { code: "UNAUTHORIZED", message: "Authentication required" } });
+    }
+    res.locals.userId = userId;
+    res.locals.stellarAddress = userId;
+    next();
+  },
+}));
+
 vi.mock("../db", () => ({
   prisma: {
     webhookSubscription: {
@@ -39,14 +51,6 @@ beforeAll(async () => {
   const { errorHandler } = await import("../middleware/errorHandler");
   const app = express();
   app.use(express.json());
-  // Test-only auth shim: the real app mounts authenticate() before the router.
-  app.use((req, _res, next) => {
-    const userId = req.headers["x-test-user"];
-    if (typeof userId === "string" && userId.length > 0) {
-      (req as unknown as { user: { id: string } }).user = { id: userId };
-    }
-    next();
-  });
   app.use("/api/webhooks", webhooksRouter);
   app.use(errorHandler);
 

@@ -84,7 +84,7 @@ beforeEach(() => {
     Promise.resolve({
       id: `user_${where.stellarAddress}`,
       stellarAddress: where.stellarAddress,
-      sessions: [],
+      sessions: [{ tokenVersion: 0 }],
     }),
   );
 });

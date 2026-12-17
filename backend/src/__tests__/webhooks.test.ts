@@ -210,11 +210,11 @@ describe("Webhook delivery and signature (issue #313)", () => {
         );
 
         // Indexer-side dispatch must resolve promptly without waiting on the hanging endpoint
+        let resolved = false;
+        dispatchPromise.then(() => {
+          resolved = true;
+        });
         await vi.advanceTimersByTimeAsync(0);
-        const resolved = await Promise.race([
-          dispatchPromise.then(() => true),
-          Promise.resolve(false),
-        ]);
         expect(resolved).toBe(true);
 
         // The fetch was invoked with an AbortSignal for timeout enforcement

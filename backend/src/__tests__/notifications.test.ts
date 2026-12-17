@@ -34,11 +34,11 @@ vi.mock("../db", () => {
           if (where.stellarAddress) {
             const user = fakeUsers.find((u) => u.stellarAddress === where.stellarAddress);
             // `requireAuth` reads the current session alongside the user row.
-            return user ? { ...user, sessions: [] } : null;
+            return user ? { ...user, sessions: [{ tokenVersion: 0 }] } : null;
           }
           if (where.id) {
             const user = fakeUsers.find((u) => u.id === where.id);
-            return user ? { ...user, sessions: [] } : null;
+            return user ? { ...user, sessions: [{ tokenVersion: 0 }] } : null;
           }
           return null;
         }),

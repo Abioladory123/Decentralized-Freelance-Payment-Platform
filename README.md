@@ -72,7 +72,7 @@ Honest snapshot of what works today (see [`docs/TESTNET.md`](./docs/TESTNET.md) 
 | `escrow` contract | ✅ Complete — milestones (editable before funding, partial releases), expiry refunds, validated inputs, TTL, events |
 | `dispute` contract | ✅ Complete — verified raise, M-of-N arbitrator panel, resolution that calls back into escrow, dispute timelock |
 | `reputation` contract | ✅ Complete — escrow-verified 1–5 ratings, amount-weighted aggregates, per-escrow anti-spam (`docs/REPUTATION.md`) |
-| Contract tests | ✅ 206 tests: 203 unit tests (escrow 124, dispute 53, reputation 26) covering every state transition and failure path, plus 3 end-to-end tests in `contracts/dispute/tests/full_flow.rs` that drive escrow + dispute + reputation together |
+| Contract tests | ✅ 209 tests: 206 unit tests (escrow 127, dispute 53, reputation 26) covering every state transition and failure path, plus 3 end-to-end tests in `contracts/dispute/tests/full_flow.rs` that drive escrow + dispute + reputation together |
 | Backend tests | ✅ 910 tests |
 | Frontend tests | ✅ 662 tests (Vitest + Testing Library) — pages, components and lib helpers |
 | Testnet deployment | ✅ Deployed and initialized (ids in [`deployments/testnet.json`](./deployments/testnet.json)) |
@@ -515,7 +515,7 @@ SAC metadata and on-chain configuration drift also stop startup.
 ## Testing
 
 ```bash
-# Contracts — 206 tests (203 unit + 3 integration)
+# Contracts — 209 tests (206 unit + 3 integration)
 cd contracts
 cargo fmt --all -- --check
 cargo clippy --all-targets -- -D warnings

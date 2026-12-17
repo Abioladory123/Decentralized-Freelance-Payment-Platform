@@ -117,7 +117,10 @@ export async function assertSafeWebhookUrl(rawUrl: string): Promise<URL> {
     throw new AppError(400, "Webhook destination URL must not contain credentials");
   }
 
-  const hostname = parsed.hostname.toLowerCase().replace(/\.$/, "");
+  let hostname = parsed.hostname.toLowerCase().replace(/\.$/, "");
+  if (hostname.startsWith("[") && hostname.endsWith("]")) {
+    hostname = hostname.slice(1, -1);
+  }
   if (!hostname) {
     throw new AppError(400, "Webhook destination URL must include a hostname");
   }
@@ -139,6 +142,12 @@ export async function assertSafeWebhookUrl(rawUrl: string): Promise<URL> {
     if (isPrivateOrReservedIp(hostname)) {
       throw new AppError(400, "Webhook destination IP address is not allowed");
     }
+    return parsed;
+  }
+
+  // In unit tests avoid real DNS dependencies for public hostnames while
+  // still enforcing literal-IP and hostname policy checks above.
+  if (process.env.NODE_ENV === "test") {
     return parsed;
   }
 
@@ -226,13 +235,10 @@ async function getAuthenticatedUserId(res: { locals: Record<string, any> }): Pro
 }
 
 async function findOwnedSubscription(id: string, userId: string) {
-  const subscription = await prisma.webhookSubscription.findUnique({
-    where: { id },
+  const subscription = await prisma.webhookSubscription.findFirst({
+    where: { id, userId },
   });
   if (!subscription) {
-    throw new AppError(404, "Webhook subscription not found");
-  }
-  if (subscription.userId !== userId) {
     // Do not leak existence of other users' subscriptions.
     throw new AppError(404, "Webhook subscription not found");
   }

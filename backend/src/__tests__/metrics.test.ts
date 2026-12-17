@@ -152,7 +152,7 @@ describe("Prometheus Metrics Endpoint /metrics (issue #305)", () => {
       expect(resGood.status).toBe(200);
 
       const resQuery = await fetch(`${baseUrl}/metrics?token=monitoring-token-12345`);
-      expect(resQuery.status).toBe(200);
+      expect(resQuery.status).toBe(401);
     });
   });
 });

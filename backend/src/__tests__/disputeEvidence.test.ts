@@ -108,7 +108,7 @@ beforeEach(() => {
     ({ where, select }: { where: { stellarAddress: string }; select?: { sessions?: unknown } }) =>
       Promise.resolve(
         select?.sessions
-          ? { id: `auth_${where.stellarAddress}`, sessions: [] }
+          ? { id: `auth_${where.stellarAddress}`, sessions: [{ tokenVersion: 0 }] }
           : { id: `user_${where.stellarAddress}` },
       ),
   );

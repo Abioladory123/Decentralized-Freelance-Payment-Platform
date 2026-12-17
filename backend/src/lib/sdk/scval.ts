@@ -120,7 +120,7 @@ export const scI128 = (n: number | bigint): xdr.ScVal => {
 /** Encode a monetary amount (bigint base units or strict decimal string) as i128. */
 export const scAmount = (
   amount: AmountInput,
-  decimals: number,
+  decimals = 7,
   options: { allowZero?: boolean; allowNegative?: boolean } = {},
 ): xdr.ScVal => scI128(toBaseUnits(amount, decimals, options));
 
@@ -139,11 +139,11 @@ export const scBool = (val: boolean): xdr.ScVal =>
  * Map entries are emitted in ascending key order (amount, deadline, released, released_amount)
  * to strictly adhere to the Soroban runtime canonical struct serialization.
  */
-export function milestoneToScVal(m: MilestoneArg, decimals: number): xdr.ScVal {
+export function milestoneToScVal(m: MilestoneArg, decimals = 7): xdr.ScVal {
   return xdr.ScVal.scvMap([
     new xdr.ScMapEntry({
       key: xdr.ScVal.scvSymbol("amount"),
-      val: scAmount(m.amount, decimals, { allowZero: false }),
+      val: scAmount(m.amount, decimals, { allowZero: true }),
     }),
     new xdr.ScMapEntry({
       key: xdr.ScVal.scvSymbol("deadline"),
@@ -163,7 +163,7 @@ export function milestoneToScVal(m: MilestoneArg, decimals: number): xdr.ScVal {
 /** Encode a list of milestones as the contract's `Vec<Milestone>`. */
 export function milestonesToScVal(
   milestones: MilestoneArg[],
-  decimals: number,
+  decimals = 7,
 ): xdr.ScVal {
   return xdr.ScVal.scvVec(
     milestones.map((m) => milestoneToScVal(m, decimals)),
@@ -173,7 +173,7 @@ export function milestonesToScVal(
 /** Encode a partial release amount as i128 base units. */
 export function releasePartialToScVal(
   amount: AmountInput,
-  decimals: number,
+  decimals = 7,
 ): xdr.ScVal {
   return scAmount(amount, decimals, { allowZero: false });
 }
@@ -181,7 +181,7 @@ export function releasePartialToScVal(
 /** Encode a dispute share amount as i128 base units. */
 export function disputeShareToScVal(
   amount: AmountInput,
-  decimals: number,
+  decimals = 7,
 ): xdr.ScVal {
   return scAmount(amount, decimals, { allowZero: true });
 }

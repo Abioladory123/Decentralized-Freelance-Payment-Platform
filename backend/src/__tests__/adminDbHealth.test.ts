@@ -76,7 +76,7 @@ describe("GET /api/admin/db-health & GET /api/admin/indexer/db-health (issue #37
     h.userFindUnique.mockResolvedValueOnce({
       id: "u1",
       stellarAddress: "GREGULAR_USER",
-      sessions: [],
+      sessions: [{ tokenVersion: 0 }],
     });
 
     const res = await fetch(`${baseUrl}/api/admin/db-health`, {
@@ -90,7 +90,7 @@ describe("GET /api/admin/db-health & GET /api/admin/indexer/db-health (issue #37
     h.userFindUnique.mockResolvedValueOnce({
       id: "admin1",
       stellarAddress: h.admin,
-      sessions: [],
+      sessions: [{ tokenVersion: 0 }],
     });
 
     h.queryRawUnsafe
@@ -136,7 +136,7 @@ describe("GET /api/admin/db-health & GET /api/admin/indexer/db-health (issue #37
     h.userFindUnique.mockResolvedValueOnce({
       id: "admin1",
       stellarAddress: h.admin,
-      sessions: [],
+      sessions: [{ tokenVersion: 0 }],
     });
 
     h.queryRawUnsafe.mockRejectedValueOnce(new Error("Catalog query failed"));

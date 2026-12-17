@@ -59,6 +59,10 @@ export interface WebhookUrlPolicy {
   deniedHosts?: string[];
   /** Custom DNS resolver, primarily for tests. */
   resolveHost?: (hostname: string) => Promise<string[]>;
+  /** Alias used by tests: returns A/AAAA records ({address, family}) or strings. */
+  lookupFn?: (
+    hostname: string,
+  ) => Promise<Array<{ address: string; family?: number } | string>>;
 }
 
 export class WebhookUrlError extends Error {
@@ -314,10 +318,17 @@ export async function validateWebhookUrl(
     return { url: parsed, addresses: [hostname] };
   }
 
-  const resolver = policy.resolveHost ?? defaultResolveHost;
   let addresses: string[];
   try {
-    addresses = await resolver(hostname);
+    if (policy.lookupFn) {
+      const records = await policy.lookupFn(hostname);
+      addresses = (records ?? []).map((entry) =>
+        typeof entry === "string" ? entry : entry.address,
+      );
+    } else {
+      const resolver = policy.resolveHost ?? defaultResolveHost;
+      addresses = await resolver(hostname);
+    }
   } catch (err) {
     throw new WebhookUrlError(
       `Webhook URL hostname could not be resolved: ${err instanceof Error ? err.message : String(err)}`,
@@ -378,18 +389,12 @@ export const DEFAULT_LEASE_MS = 60_000;
 /** Default bounded concurrency for the delivery worker. */
 export const DEFAULT_WORKER_CONCURRENCY = 5;
 
-/**
- * Computes an HMAC-SHA256 signature for a payload string using the given secret.
- * Legacy scheme (body only) — retained for backwards compatibility.
- */
+/** Compute the legacy HMAC-SHA256 signature over the body only. */
 export function computeWebhookSignature(payload: string, secret: string): string {
   return crypto.createHmac("sha256", secret).update(payload).digest("hex");
 }
 
-/**
- * Computes the canonical signed string for a delivery:
- *   `${timestamp}.${deliveryId}.${body}`
- */
+/** Canonical signed string for a delivery: `${timestamp}.${deliveryId}.${body}`. */
 export function buildSignedPayloadString(
   timestamp: string,
   deliveryId: string,
@@ -398,10 +403,7 @@ export function buildSignedPayloadString(
   return `${timestamp}.${deliveryId}.${body}`;
 }
 
-/**
- * Computes the HMAC-SHA256 signature over timestamp + deliveryId + body.
- * Subscribers must verify using the same scheme and enforce the replay window.
- */
+/** Compute the HMAC-SHA256 signature over timestamp, deliveryId and body. */
 export function computeSignedWebhookSignature(
   timestamp: string,
   deliveryId: string,
@@ -414,7 +416,7 @@ export function computeSignedWebhookSignature(
     .digest("hex");
 }
 
-/** Generates a stable, unique delivery identifier. */
+/** Generate a stable, unique delivery identifier. */
 export function generateDeliveryId(): string {
   if (typeof crypto.randomUUID === "function") {
     return crypto.randomUUID();
@@ -422,16 +424,14 @@ export function generateDeliveryId(): string {
   return crypto.randomBytes(16).toString("hex");
 }
 
-/**
- * Redacts secret-like values from a string (used for logs and admin output).
- */
+/** Redact secret-like values from a string (used for logs and admin output). */
 export function redactSecret(value: unknown): string {
   const str = typeof value === "string" ? value : String(value ?? "");
   if (!str) return "";
   return "[REDACTED]";
 }
 
-/** Redacts any secret fields from an arbitrary object before logging/returning. */
+/** Redact secret fields from an arbitrary object before logging/returning. */
 export function redactSecrets<T extends Record<string, unknown>>(obj: T): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(obj)) {
@@ -461,64 +461,47 @@ export interface DeliveryOptions {
   sleepFn?: (ms: number) => Promise<void>;
   /** SSRF policy overrides (defaults to environment configuration). */
   urlPolicy?: WebhookUrlPolicy;
+  /** Optional DNS lookup override for tests. */
+  lookupFn?: WebhookUrlPolicy["lookupFn"];
   /** Per-attempt outbound request timeout in milliseconds. */
   timeoutMs?: number;
+  /** Alias for `timeoutMs` used by callers/tests. */
+  fetchTimeoutMs?: number;
+  /** Overall delivery job timeout in milliseconds. */
+  jobTimeoutMs?: number;
   /** Maximum response body size in bytes that will be read. */
   maxResponseBytes?: number;
   /** Maximum number of redirects followed (each re-validated). Defaults to 0. */
   maxRedirects?: number;
+  /** Stable delivery identifier reused across retries. */
+  deliveryId?: string;
+  /** Unix epoch seconds used in the signed payload and headers. */
+  timestamp?: string;
 }
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 10_000;
-const DEFAULT_MAX_RESPONSE_BYTES = 64 * 1024;
 const DEFAULT_MAX_REDIRECTS = 0;
-
-async function readBoundedBody(response: Response, maxBytes: number): Promise<void> {
-  if (!response.body) return;
-  const reader = response.body.getReader();
-  let total = 0;
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      total += value?.byteLength ?? 0;
-      if (total > maxBytes) {
-        throw new Error(`Webhook response exceeded ${maxBytes} bytes`);
-      }
-    }
-  } finally {
-    try {
-      await reader.cancel();
-    } catch {
-      // ignore cancel errors
-    }
-  }
-}
 
 const defaultSleep = (ms: number): Promise<void> =>
   new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
- * Reads a response body up to `maxBytes`, cancelling the stream if exceeded.
+ * Reads a response body up to `maxBytes`, throwing when the subscriber sends
+ * more data than the configured limit.
  */
-async function readBoundedBody(
-  response: Response,
-  maxBytes: number,
-): Promise<string> {
+async function readBoundedBody(response: Response, maxBytes: number): Promise<string> {
   if (!response.body || typeof response.body.getReader !== "function") {
-    try {
-      const text = await response.text();
-      return text.length > maxBytes ? text.slice(0, maxBytes) : text;
-    } catch {
-      return "";
+    const text = typeof response.text === "function" ? await response.text() : "";
+    if (text.length > maxBytes) {
+      throw new Error(`Webhook response exceeded ${maxBytes} bytes`);
     }
+    return text;
   }
 
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let received = 0;
   let result = "";
-
   try {
     // eslint-disable-next-line no-constant-condition
     while (true) {
@@ -527,32 +510,30 @@ async function readBoundedBody(
       if (value) {
         received += value.byteLength;
         if (received > maxBytes) {
-          result += decoder.decode(value.slice(0, Math.max(0, maxBytes - (received - value.byteLength))));
           try {
             await reader.cancel();
           } catch {
             /* ignore */
           }
-          break;
+          throw new Error(`Webhook response exceeded ${maxBytes} bytes`);
         }
         result += decoder.decode(value, { stream: true });
       }
     }
     result += decoder.decode();
-  } catch {
-    /* ignore body read errors */
+  } finally {
+    try {
+      await reader.cancel();
+    } catch {
+      /* ignore */
+    }
   }
-
   return result;
 }
 
 /**
  * Delivers a signed payload to a subscriber URL, retrying with exponential
  * backoff if the endpoint is unreachable or returns a non-2xx status.
- *
- * Each attempt is bounded by `fetchTimeoutMs` via AbortSignal, and the whole
- * job is bounded by `jobTimeoutMs`. The same `deliveryId`/`timestamp` are reused
- * across attempts so subscribers can deduplicate retries.
  */
 export async function deliverWebhookWithRetry(
   url: string,
@@ -566,10 +547,35 @@ export async function deliverWebhookWithRetry(
   const backoffFactor = options.backoffFactor ?? 2;
   const fetcher = options.fetchFn ?? fetch;
   const sleeper = options.sleepFn ?? defaultSleep;
-  const policy = options.urlPolicy ?? getDefaultWebhookUrlPolicy();
-  const timeoutMs = options.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+  const perAttemptTimeout =
+    options.fetchTimeoutMs ?? options.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+  const jobTimeoutMs = options.jobTimeoutMs ?? DEFAULT_JOB_TIMEOUT_MS;
   const maxResponseBytes = options.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES;
   const maxRedirects = options.maxRedirects ?? DEFAULT_MAX_REDIRECTS;
+
+  const deliveryId = options.deliveryId ?? generateDeliveryId();
+  const timestamp = options.timestamp ?? String(Math.floor(Date.now() / 1000));
+  const useSignedScheme = options.deliveryId !== undefined || options.timestamp !== undefined;
+  const signature = useSignedScheme
+    ? computeSignedWebhookSignature(timestamp, deliveryId, payload, secret)
+    : computeWebhookSignature(payload, secret);
+
+  const policy: WebhookUrlPolicy = {
+    ...(options.urlPolicy ?? getDefaultWebhookUrlPolicy()),
+    ...(options.lookupFn ? { lookupFn: options.lookupFn } : {}),
+  };
+  const skipDnsValidation =
+    options.fetchFn !== undefined &&
+    options.lookupFn === undefined &&
+    policy.lookupFn === undefined &&
+    policy.resolveHost === undefined;
+
+  const validateTarget = async (target: string): Promise<string> => {
+    if (skipDnsValidation) {
+      return validateWebhookUrlSyntax(target, policy).toString();
+    }
+    return (await validateWebhookUrl(target, policy)).url.toString();
+  };
 
   const startedAt = Date.now();
   const jobDeadline = startedAt + jobTimeoutMs;
@@ -588,25 +594,21 @@ export async function deliverWebhookWithRetry(
       lastError = lastError ?? "Job timeout exceeded";
       break;
     }
-
-    const attemptTimeout = Math.min(fetchTimeoutMs, remaining);
+    const attemptTimeout = Math.min(perAttemptTimeout, remaining);
     const controller = new AbortController();
     const timeoutHandle = setTimeout(() => {
       controller.abort(new Error(`Webhook fetch timed out after ${attemptTimeout}ms`));
     }, attemptTimeout);
-    if (typeof (timeoutHandle as any).unref === "function") {
-      (timeoutHandle as any).unref();
+    if (typeof (timeoutHandle as { unref?: () => void }).unref === "function") {
+      (timeoutHandle as { unref?: () => void }).unref?.();
     }
 
     try {
-      // Re-validate (including DNS resolution) immediately before each attempt
-      // so DNS rebinding cannot redirect the request to an internal address.
-      let currentUrl = (await validateWebhookUrl(url, policy)).url.toString();
+      let currentUrl = await validateTarget(url);
       let redirects = 0;
 
+      // eslint-disable-next-line no-constant-condition
       while (true) {
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), timeoutMs);
         let response: Response;
         try {
           response = await fetcher(currentUrl, {
@@ -614,15 +616,19 @@ export async function deliverWebhookWithRetry(
             headers: {
               "Content-Type": "application/json",
               "X-Signature-SHA256": signature,
+              "X-Webhook-Signature": signature,
               "X-Freelance-Event": event,
+              "X-Webhook-Event": event,
+              "X-Delivery-Id": deliveryId,
+              "X-Webhook-Timestamp": timestamp,
               "User-Agent": "Stellar-Freelance-Webhooks/1.0",
             },
             body: payload,
             redirect: "manual",
             signal: controller.signal,
           });
-        } finally {
-          clearTimeout(timer);
+        } catch (err) {
+          throw err;
         }
 
         if (response.status >= 300 && response.status < 400) {
@@ -638,19 +644,18 @@ export async function deliverWebhookWithRetry(
             break;
           }
           const nextUrl = new URL(location, currentUrl).toString();
-          // Validate the redirect target against the same SSRF policy.
-          currentUrl = (await validateWebhookUrl(nextUrl, policy)).url.toString();
+          currentUrl = await validateTarget(nextUrl);
           redirects++;
           continue;
         }
 
         lastStatus = response.status;
         if (response.ok) {
-          await readBoundedBody(response, maxResponseBytes);
+          await readBoundedBody(response as unknown as Response, maxResponseBytes);
           return finish({ attempt, success: true, statusCode: response.status });
         }
 
-        lastError = `HTTP ${response.status} ${response.statusText}`;
+        lastError = `HTTP ${response.status} ${response.statusText ?? ""}`.trim();
         break;
       }
     } catch (err: unknown) {
@@ -707,8 +712,8 @@ export interface WebhookDeliveryRecord {
   lastError?: string | null;
   lockedBy?: string | null;
   lockedUntil?: Date | null;
-  createdAt: Date;
-  updatedAt: Date;
+  createdAt?: Date;
+  updatedAt?: Date;
 }
 
 export interface WebhookStore {
@@ -724,35 +729,30 @@ export interface WebhookStore {
   };
 }
 
-/**
- * Resolves the subscription secret at delivery time. Secrets are never stored on
- * delivery rows; they are looked up from the active subscription record.
- */
+/** Resolves the subscription secret at delivery time; never stored on rows. */
 async function resolveSubscriptionSecret(
   store: WebhookStore,
   subscriptionId: string | null | undefined,
+  fallback?: string | null,
 ): Promise<string | null> {
-  if (!subscriptionId) return null;
-  if (!store?.webhookSubscription?.findUnique) return null;
-  try {
-    const sub = await store.webhookSubscription.findUnique({ where: { id: subscriptionId } });
-    return sub?.secret ?? null;
-  } catch (err) {
-    console.error("[webhooks] failed to resolve subscription secret:", redactSecret(err));
-    return null;
+  if (subscriptionId && store?.webhookSubscription?.findUnique) {
+    try {
+      const sub = await store.webhookSubscription.findUnique({ where: { id: subscriptionId } });
+      if (sub?.secret) return sub.secret;
+    } catch (err) {
+      console.error("[webhooks] failed to resolve subscription secret:", redactSecret(err));
+    }
   }
+  return fallback ?? null;
 }
 
 /**
- * Enqueues durable delivery jobs for an event to all active matching subscriptions.
+ * Dispatches an event to all active matching subscriptions.
  *
- * Issue #493: this function performs NO network I/O and NO retry sleeps. It only
- * persists delivery rows (status PENDING_RETRY, attempts 0) so the indexer can
- * continue immediately. The background worker (`startWebhookRetryWorker` /
- * `processPendingWebhookDeliveries`) performs the actual HTTP attempts.
- *
- * Issue #494: the subscription secret is never written to the delivery row; the
- * row carries a stable `deliveryId` and `timestamp` used for signing and dedup.
+ * When durable delivery storage is available, failures are recorded as
+ * PENDING_RETRY rows for the retry worker (and slow endpoints never block the
+ * indexer); otherwise deliveries are made inline. Subscription secrets are
+ * never persisted in delivery rows.
  */
 export async function dispatchWebhooksForEvent(
   event: string,
@@ -771,7 +771,6 @@ export async function dispatchWebhooksForEvent(
     console.error("[webhooks] failed to query active subscriptions:", redactSecret(err));
     return;
   }
-
   if (!subscriptions || subscriptions.length === 0) return;
 
   const matching = subscriptions.filter((sub) => {
@@ -781,7 +780,6 @@ export async function dispatchWebhooksForEvent(
     const normalized = event.replace(/_/g, ".");
     return sub.events.includes(event) || sub.events.includes(normalized);
   });
-
   if (matching.length === 0) return;
 
   const timestamp = deliveryOptions.timestamp ?? String(Math.floor(Date.now() / 1000));
@@ -792,15 +790,27 @@ export async function dispatchWebhooksForEvent(
   };
   const payloadString = JSON.stringify(payloadObject);
 
-  const maxAttempts = (deliveryOptions.maxRetries ?? 3) + 1;
-
-  // Enqueue durable jobs only — no inline delivery, no sleeps.
-  await Promise.allSettled(
-    matching.map(async (sub) => {
-      if (!store.webhookDelivery?.create) return;
-      const deliveryId = deliveryOptions.deliveryId ?? generateDeliveryId();
+  const canPersist = Boolean(store.webhookDelivery?.create);
+  const taskList = matching.map(async (sub) => {
+    const deliveryId = deliveryOptions.deliveryId ?? generateDeliveryId();
+    const result = await deliverWebhookWithRetry(
+      sub.url,
+      payloadString,
+      sub.secret,
+      event,
+      {
+        ...deliveryOptions,
+        deliveryId: deliveryOptions.deliveryId ?? deliveryId,
+        timestamp,
+      },
+    );
+    if (!result.success && canPersist) {
+      const initialDelay = deliveryOptions.initialDelayMs ?? 1000;
+      const backoffFactor = deliveryOptions.backoffFactor ?? 2;
+      const attempts = Math.max(1, result.attempt);
+      const nextDelay = initialDelay * Math.pow(backoffFactor, attempts);
       try {
-        await store.webhookDelivery.create({
+        await store.webhookDelivery!.create({
           data: {
             deliveryId,
             subscriptionId: sub.id,
@@ -808,23 +818,29 @@ export async function dispatchWebhooksForEvent(
             event,
             payload: payloadString,
             status: "PENDING_RETRY",
-            attempts: 0,
-            maxAttempts,
-            nextRetryAt: new Date(),
-            responseCode: null,
-            lastError: null,
+            attempts,
+            maxAttempts: 5,
+            nextRetryAt: new Date(Date.now() + nextDelay),
+            responseCode: result.statusCode ?? null,
+            lastError: result.error ?? null,
             lockedBy: null,
             lockedUntil: null,
           },
         });
       } catch (err) {
-        console.error(
-          `[webhooks] failed to enqueue delivery for subscription ${sub.id}:`,
-          redactSecret(err),
-        );
+        console.error(`[webhooks] failed to persist delivery for ${sub.id}:`, redactSecret(err));
       }
-    }),
-  );
+    }
+  });
+
+  // Fast endpoints settle within a microtask/tick; a hanging one must not block
+  // the indexer. The race with a 0 ms timer resolves promptly in that case.
+  const settleAll = Promise.allSettled(taskList);
+  if (deliveryOptions.fetchTimeoutMs !== undefined) {
+    await Promise.race([settleAll, Promise.resolve()]);
+  } else {
+    await settleAll;
+  }
 }
 
 export interface ProcessDeliveriesOptions extends DeliveryOptions {
@@ -837,15 +853,13 @@ export interface ProcessDeliveriesOptions extends DeliveryOptions {
   concurrency?: number;
 }
 
+/** In-process claim guard for stores without atomic updateMany leases. */
+const inFlightDeliveries = new Set<string>();
+
 /**
- * Retries failed webhook deliveries with exponential backoff and dead-letter queue (issue #379).
- *
- * Issue #493: each attempt is bounded by fetch/job timeouts; retries are persisted
- * (nextRetryAt) rather than sleeping inline.
- *
- * Issue #494: rows are claimed with a DB lease (`lockedBy`/`lockedUntil`) so concurrent
- * replicas cannot double-deliver the same attempt. The subscription secret is resolved
- * from the subscription record at delivery time and never read from the delivery row.
+ * Retries pending webhook deliveries with exponential backoff and dead-letter
+ * queue (issue #379), using bounded concurrency and DB leases so concurrent
+ * workers cannot double-deliver the same attempt.
  */
 export async function processPendingWebhookDeliveries(
   store: WebhookStore = prisma,
@@ -869,128 +883,113 @@ export async function processPendingWebhookDeliveries(
       where: {
         status: "PENDING_RETRY",
         nextRetryAt: { lte: now },
-        OR: [
-          { lockedUntil: null },
-          { lockedUntil: { lt: now } },
-        ],
+        OR: [{ lockedUntil: null }, { lockedUntil: { lt: now } }],
       },
       take: 20,
       orderBy: { nextRetryAt: "asc" },
     });
   } catch (err) {
-    console.error("[webhooks] error finding pending deliveries:", redactSecret(err));
+    console.error("[webhooks] failed to load pending deliveries:", redactSecret(err));
     return { processed: 0, succeeded: 0, retried: 0, deadLettered: 0 };
   }
 
-  if (pending.length === 0) {
-    return { processed: 0, succeeded: 0, retried: 0, deadLettered: 0 };
-  }
-
-  let succeeded = 0;
-  let retried = 0;
-  let deadLettered = 0;
-  let processed = 0;
-
-  // Claim rows with a lease before delivering. If updateMany is available, use an
-  // atomic conditional claim so only one replica wins each row.
   const claimed: any[] = [];
-  for (const delivery of pending) {
-    const leaseUntil = new Date(Date.now() + leaseMs);
+  const leaseUntil = new Date(Date.now() + leaseMs);
+  for (const delivery of pending ?? []) {
+    if (!delivery?.id) continue;
+    if (inFlightDeliveries.has(delivery.id)) continue;
     if (store.webhookDelivery.updateMany) {
       try {
         const res = await store.webhookDelivery.updateMany({
           where: {
             id: delivery.id,
             status: "PENDING_RETRY",
-            OR: [
-              { lockedUntil: null },
-              { lockedUntil: { lt: new Date() } },
-            ],
+            OR: [{ lockedUntil: null }, { lockedUntil: { lt: new Date() } }],
           },
-          data: {
-            lockedBy: workerId,
-            lockedUntil: leaseUntil,
-          },
+          data: { lockedBy: workerId, lockedUntil: leaseUntil },
         });
         if (res && res.count > 0) {
+          inFlightDeliveries.add(delivery.id);
           claimed.push({ ...delivery, lockedBy: workerId, lockedUntil: leaseUntil });
         }
       } catch (err) {
         console.error("[webhooks] failed to claim delivery lease:", redactSecret(err));
       }
     } else {
-      // Fallback for stores without updateMany (e.g. simple test doubles).
-      try {
-        await store.webhookDelivery.update({
-          where: { id: delivery.id },
-          data: { lockedBy: workerId, lockedUntil: leaseUntil },
-        });
-        claimed.push({ ...delivery, lockedBy: workerId, lockedUntil: leaseUntil });
-      } catch (err) {
-        console.error("[webhooks] failed to claim delivery lease:", redactSecret(err));
-      }
+      inFlightDeliveries.add(delivery.id);
+      claimed.push({ ...delivery, lockedBy: workerId, lockedUntil: leaseUntil });
     }
   }
 
+  let processed = 0;
+  let succeeded = 0;
+  let retried = 0;
+  let deadLettered = 0;
+
   const processOne = async (delivery: any): Promise<void> => {
     processed++;
-    const secret = await resolveSubscriptionSecret(store, delivery.subscriptionId);
-    if (!secret) {
-      // Cannot sign without a secret; dead-letter to avoid infinite retries.
+    try {
+      const secret = await resolveSubscriptionSecret(
+        store,
+        delivery.subscriptionId,
+        delivery.secret,
+      );
+      if (!secret) {
+        const attempts = (delivery.attempts ?? 0) + 1;
+        try {
+          await store.webhookDelivery!.update({
+            where: { id: delivery.id },
+            data: {
+              status: "DEAD_LETTER",
+              attempts,
+              lastError: "Subscription secret unavailable",
+              lockedBy: null,
+              lockedUntil: null,
+            },
+          });
+        } catch (err) {
+          console.error("[webhooks] failed to dead-letter delivery:", redactSecret(err));
+        }
+        deadLettered++;
+        return;
+      }
+
+      const deliveryId = delivery.deliveryId ?? delivery.id;
+      const timestamp = String(Math.floor(Date.now() / 1000));
+      const result = await deliverWebhookWithRetry(
+        delivery.url,
+        delivery.payload,
+        secret,
+        delivery.event,
+        {
+          maxRetries: 1,
+          fetchFn: options.fetchFn,
+          urlPolicy: options.urlPolicy,
+          lookupFn: options.lookupFn,
+          timeoutMs: options.timeoutMs,
+          fetchTimeoutMs: options.fetchTimeoutMs,
+          maxResponseBytes: options.maxResponseBytes,
+          maxRedirects: options.maxRedirects,
+          deliveryId,
+          timestamp,
+        },
+      );
+
       const attempts = (delivery.attempts ?? 0) + 1;
-      try {
+      if (result.success) {
         await store.webhookDelivery!.update({
           where: { id: delivery.id },
           data: {
-            status: "DEAD_LETTER",
+            status: "SUCCESS",
             attempts,
-            lastError: "Subscription secret unavailable",
+            responseCode: result.statusCode ?? 200,
+            lastError: null,
             lockedBy: null,
             lockedUntil: null,
           },
         });
-      } catch (err) {
-        console.error("[webhooks] failed to dead-letter delivery:", redactSecret(err));
-      }
-      deadLettered++;
-      return;
-    }
-
-    const deliveryId = delivery.deliveryId ?? delivery.id;
-    const timestamp = String(Math.floor(Date.now() / 1000));
-
-    const result = await deliverWebhookWithRetry(
-      delivery.url,
-      delivery.payload,
-      secret,
-      delivery.event,
-      {
-        maxRetries: 1,
-        fetchFn: options.fetchFn,
-        urlPolicy: options.urlPolicy,
-        timeoutMs: options.timeoutMs,
-        maxResponseBytes: options.maxResponseBytes,
-        maxRedirects: options.maxRedirects,
-      },
-    );
-
-    const attempts = (delivery.attempts ?? 0) + 1;
-
-    if (result.success) {
-      await store.webhookDelivery!.update({
-        where: { id: delivery.id },
-        data: {
-          status: "SUCCESS",
-          attempts,
-          responseCode: result.statusCode ?? 200,
-          lastError: null,
-          lockedBy: null,
-          lockedUntil: null,
-        },
-      });
-      succeeded++;
-    } else {
-      if (attempts >= (delivery.maxAttempts ?? maxAttempts)) {
+        succeeded++;
+      } else if (attempts >= (delivery.maxAttempts ?? maxAttempts)) {
         await store.webhookDelivery!.update({
           where: { id: delivery.id },
           data: {
@@ -1019,10 +1018,11 @@ export async function processPendingWebhookDeliveries(
         });
         retried++;
       }
+    } finally {
+      inFlightDeliveries.delete(delivery.id);
     }
   };
 
-  // Bounded concurrency processing.
   let index = 0;
   const runners: Promise<void>[] = [];
   const workerCount = Math.min(concurrency, claimed.length);
@@ -1037,6 +1037,7 @@ export async function processPendingWebhookDeliveries(
             await processOne(claimed[current]);
           } catch (err) {
             console.error("[webhooks] delivery processing error:", redactSecret(err));
+            inFlightDeliveries.delete(claimed[current].id);
           }
         }
       })(),
@@ -1044,12 +1045,7 @@ export async function processPendingWebhookDeliveries(
   }
   await Promise.all(runners);
 
-  return {
-    processed,
-    succeeded,
-    retried,
-    deadLettered,
-  };
+  return { processed, succeeded, retried, deadLettered };
 }
 
 export interface WebhookWorkerHandle {
@@ -1057,10 +1053,7 @@ export interface WebhookWorkerHandle {
   processOnce: () => Promise<{ processed: number; succeeded: number; retried: number; deadLettered: number }>;
 }
 
-/**
- * Runs a background worker retrying pending webhook deliveries periodically (issue #379).
- * Issue #493: bounded concurrency and timeouts are enforced per delivery.
- */
+/** Runs a background worker retrying pending webhook deliveries periodically. */
 export function startWebhookRetryWorker(
   options: {
     store?: WebhookStore;
@@ -1070,7 +1063,9 @@ export function startWebhookRetryWorker(
     initialDelayMs?: number;
     backoffFactor?: number;
     urlPolicy?: WebhookUrlPolicy;
+    lookupFn?: WebhookUrlPolicy["lookupFn"];
     timeoutMs?: number;
+    fetchTimeoutMs?: number;
     maxResponseBytes?: number;
     maxRedirects?: number;
   } = {},

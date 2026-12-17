@@ -9,8 +9,10 @@
  * assets); use `toBaseUnits`/`fromBaseUnits` rather than hardcoding 1e7.
  */
 
+export type AssetCode = "USDC" | "XLM";
+
 export interface Asset {
-  symbol: string;
+  symbol: AssetCode;
   /** Contract id of the SAC, injected at build time via Vite env. */
   contractId: string;
   /** Number of decimal places the asset uses, from canonical asset metadata. */
@@ -116,7 +118,10 @@ export function toBaseUnits(amount: string, decimals: number): bigint {
   if (!DECIMAL_RE.test(value)) {
     throw new AmountParseError(`Invalid amount: "${amount}"`);
   }
-  const negative = value.startsWith("-");
+  if (value.startsWith("-")) {
+    throw new AmountParseError("Amount must not be negative");
+  }
+  const negative = false;
   const unsigned = value.replace(/^[+-]/, "");
   const [wholeRaw = "", fracRaw = ""] = unsigned.split(".");
   const whole = wholeRaw === "" ? "0" : wholeRaw;

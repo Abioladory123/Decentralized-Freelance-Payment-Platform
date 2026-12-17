@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Server } from "node:http";
 import { Keypair } from "@stellar/stellar-sdk";
 
@@ -68,6 +68,14 @@ vi.mock("../db", () => ({
     degraded: false,
   })),
 }));
+
+beforeEach(() => {
+  for (const store of new Set(h.storeOptions)) {
+    const candidate = store as { resetAll?: () => void } | undefined;
+    candidate?.resetAll?.();
+  }
+  h.storeOptions.length = 0;
+});
 
 /** Start a fresh app (and therefore fresh limiter stores) for one test. */
 async function withApp<T>(fn: (baseUrl: string) => Promise<T>): Promise<T> {

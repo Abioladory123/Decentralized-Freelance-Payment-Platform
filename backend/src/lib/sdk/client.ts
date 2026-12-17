@@ -16,6 +16,7 @@ import {
   buildReputationSubmitArgs,
 } from "./builders";
 import type { CreateArgsInput, UpdateMilestonesArgsInput } from "./types";
+import type { MonetaryInput } from "./builders";
 
 export interface ContractInvocation {
   contractId: string;
@@ -26,11 +27,11 @@ export interface ContractInvocation {
 export class EscrowClient {
   constructor(public readonly contractId: string) {}
 
-  create(input: CreateArgsInput): ContractInvocation {
+  create(input: CreateArgsInput, decimals = 7): ContractInvocation {
     return {
       contractId: this.contractId,
       method: "create",
-      args: buildCreateArgs(input),
+      args: buildCreateArgs(input, decimals),
     };
   }
 
@@ -53,12 +54,13 @@ export class EscrowClient {
   releasePartial(
     escrowId: number | bigint,
     milestoneIndex: number,
-    amount: number | bigint,
+    amount: MonetaryInput,
+    decimals = 7,
   ): ContractInvocation {
     return {
       contractId: this.contractId,
       method: "release_partial",
-      args: buildReleasePartialArgs(escrowId, milestoneIndex, amount),
+      args: buildReleasePartialArgs(escrowId, milestoneIndex, amount, decimals),
     };
   }
 
@@ -102,11 +104,11 @@ export class EscrowClient {
     };
   }
 
-  updateMilestones(input: UpdateMilestonesArgsInput): ContractInvocation {
+  updateMilestones(input: UpdateMilestonesArgsInput, decimals = 7): ContractInvocation {
     return {
       contractId: this.contractId,
       method: "update_milestones",
-      args: buildUpdateMilestonesArgs(input),
+      args: buildUpdateMilestonesArgs(input, decimals),
     };
   }
 }
@@ -132,11 +134,12 @@ export class DisputeClient {
     arbitrator: string,
     clientShareBaseUnits: bigint,
     freelancerShareBaseUnits: bigint,
+    decimals = 7,
   ): ContractInvocation {
     return {
       contractId: this.contractId,
       method: "approve",
-      args: buildApproveArgs(disputeId, arbitrator, clientShareBaseUnits, freelancerShareBaseUnits),
+      args: buildApproveArgs(disputeId, arbitrator, clientShareBaseUnits, freelancerShareBaseUnits, decimals),
     };
   }
 
@@ -144,11 +147,12 @@ export class DisputeClient {
     disputeId: number | bigint,
     clientShareBaseUnits: bigint,
     freelancerShareBaseUnits: bigint,
+    decimals = 7,
   ): ContractInvocation {
     return {
       contractId: this.contractId,
       method: "arbitrate",
-      args: buildArbitrateArgs(disputeId, clientShareBaseUnits, freelancerShareBaseUnits),
+      args: buildArbitrateArgs(disputeId, clientShareBaseUnits, freelancerShareBaseUnits, decimals),
     };
   }
 }

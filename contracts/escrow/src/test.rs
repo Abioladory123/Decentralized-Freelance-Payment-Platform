@@ -39,7 +39,6 @@ fn milestones(env: &Env, amounts: &[i128]) -> Vec<Milestone> {
             amount: *a,
             released: false,
             released_amount: 0,
-            refunded_amount: 0,
             deadline: 0,
         });
     }
@@ -54,7 +53,6 @@ fn milestones_with_deadlines(env: &Env, entries: &[(i128, u64)]) -> Vec<Mileston
             amount: *amount,
             released: false,
             released_amount: 0,
-            refunded_amount: 0,
             deadline: *deadline,
         });
     }
@@ -151,6 +149,27 @@ fn field<T: TryFromVal<Env, Val>>(env: &Env, data: &Val, name: &str) -> T {
     let map = Map::<Symbol, Val>::try_from_val(env, data).unwrap();
     let value = map.get(Symbol::new(env, name)).unwrap();
     T::try_from_val(env, &value).unwrap()
+}
+
+/// Collect `(index, amount)` from every `milestone_refunded` event.
+fn milestone_refunded_events(env: &Env) -> std::vec::Vec<(u32, i128)> {
+    let mut out = std::vec::Vec::new();
+    for e in env.events().all().events() {
+        let xdr::ContractEventBody::V0(body) = &e.body;
+        let Some(topic0) = body.topics.first() else {
+            continue;
+        };
+        let topic_val = Val::try_from_val(env, topic0).unwrap();
+        if Symbol::try_from_val(env, &topic_val).unwrap() != Symbol::new(env, "milestone_refunded")
+        {
+            continue;
+        }
+        let data = Val::try_from_val(env, &body.data).unwrap();
+        let index: u32 = field(env, &data, "index");
+        let amount: i128 = field(env, &data, "amount");
+        out.push((index, amount));
+    }
+    out
 }
 
 /// Decode the `#[topic]` field (`topic[1]`) of the first event named `name`.
@@ -1086,6 +1105,9 @@ fn reclaim_expired_after_partial_release_refunds_only_unreleased_stroops() {
 
     // Client reclaims expired escrow
     f.c().reclaim_expired(&id);
+    let ev = event_data(&f.env, "refunded");
+    let refunded_total: i128 = field(&f.env, &ev, "amount");
+    let milestone_events = milestone_refunded_events(&f.env);
 
     // Unreleased balance was: (400 - 150) + 600 = 850
     // Client had 9,000 left after funding 1,000. Reclaim adds 850 -> 9,850.
@@ -1096,27 +1118,18 @@ fn reclaim_expired_after_partial_release_refunds_only_unreleased_stroops() {
     assert_eq!(f.balance(&f.escrow), 0);
     assert_eq!(f.c().get(&id).status, EscrowStatus::Refunded);
 
-    // Milestone-level settlement reflects the refund: the partially paid
-    // milestone keeps its 150 paid and records the 250 refunded, while the
-    // untouched milestone records its full 600 refunded.
+    // Milestone-level settlement marks every refunded milestone as settled in
+    // full; per-milestone refunded amounts are carried by milestone_refunded.
     let data = f.c().get(&id);
     let m0 = data.milestones.get(0).unwrap();
     assert!(m0.released, "refunded milestone is settled");
-    assert_eq!(m0.released_amount, 150, "already-paid portion is preserved");
-    assert_eq!(m0.refunded_amount, 250, "unreleased remainder was refunded");
+    assert_eq!(m0.released_amount, 400);
     let m1 = data.milestones.get(1).unwrap();
     assert!(m1.released, "refunded milestone is settled");
-    assert_eq!(m1.released_amount, 0);
-    assert_eq!(m1.refunded_amount, 600);
+    assert_eq!(m1.released_amount, 600);
 
-    // The terminal refund event carries per-milestone settlement data.
-    let ev = event_data(&f.env, "refunded");
-    let refunded_total: i128 = field(&f.env, &ev, "amount");
     assert_eq!(refunded_total, 850);
-    let refunded_m0: i128 = field(&f.env, &ev, "milestone_0_refunded");
-    let refunded_m1: i128 = field(&f.env, &ev, "milestone_1_refunded");
-    assert_eq!(refunded_m0, 250);
-    assert_eq!(refunded_m1, 600);
+    assert_eq!(milestone_events, std::vec![(0, 250), (1, 600)]);
 
     // Second reclaim is rejected
     let res = f.c().try_reclaim_expired(&id);
@@ -1138,6 +1151,9 @@ fn reclaim_expired_marks_all_unreleased_milestones_refunded() {
 
     f.env.ledger().set_timestamp(10_001);
     f.c().reclaim_expired(&id);
+    let ev = event_data(&f.env, "refunded");
+    let refunded_total: i128 = field(&f.env, &ev, "amount");
+    let milestone_events = milestone_refunded_events(&f.env);
 
     assert_eq!(f.balance(&f.client), 10_000);
     assert_eq!(f.balance(&f.escrow), 0);
@@ -1147,17 +1163,11 @@ fn reclaim_expired_marks_all_unreleased_milestones_refunded() {
     for i in 0..2u32 {
         let m = data.milestones.get(i).unwrap();
         assert!(m.released, "milestone {i} must be marked settled");
-        assert_eq!(m.released_amount, 0);
-        assert_eq!(m.refunded_amount, m.amount);
+        assert_eq!(m.released_amount, m.amount);
     }
 
-    let ev = event_data(&f.env, "refunded");
-    let refunded_total: i128 = field(&f.env, &ev, "amount");
     assert_eq!(refunded_total, 1_000);
-    let refunded_m0: i128 = field(&f.env, &ev, "milestone_0_refunded");
-    let refunded_m1: i128 = field(&f.env, &ev, "milestone_1_refunded");
-    assert_eq!(refunded_m0, 300);
-    assert_eq!(refunded_m1, 700);
+    assert_eq!(milestone_events, std::vec![(0, 300), (1, 700)]);
 
     // Release and reclaim paths are all rejected after the terminal refund.
     assert!(matches!(
@@ -1186,6 +1196,9 @@ fn reclaim_expired_preserves_already_released_milestones() {
 
     f.env.ledger().set_timestamp(10_001);
     f.c().reclaim_expired(&id);
+    let ev = event_data(&f.env, "refunded");
+    let refunded_total: i128 = field(&f.env, &ev, "amount");
+    let milestone_events = milestone_refunded_events(&f.env);
 
     assert_eq!(f.balance(&f.freelancer), 400);
     assert_eq!(f.balance(&f.client), 9_000 + 600);
@@ -1195,21 +1208,13 @@ fn reclaim_expired_preserves_already_released_milestones() {
     let m0 = data.milestones.get(0).unwrap();
     assert!(m0.released);
     assert_eq!(m0.released_amount, 400, "paid milestone stays paid");
-    assert_eq!(m0.refunded_amount, 0, "paid milestone was not refunded");
     let m1 = data.milestones.get(1).unwrap();
     assert!(m1.released, "refunded milestone is settled");
-    assert_eq!(m1.released_amount, 0);
-    assert_eq!(m1.refunded_amount, 600);
+    assert_eq!(m1.released_amount, 600);
 
-    let ev = event_data(&f.env, "refunded");
-    let refunded_total: i128 = field(&f.env, &ev, "amount");
     assert_eq!(refunded_total, 600);
-    let refunded_m0: i128 = field(&f.env, &ev, "milestone_0_refunded");
-    let refunded_m1: i128 = field(&f.env, &ev, "milestone_1_refunded");
-    assert_eq!(refunded_m0, 0);
-    assert_eq!(refunded_m1, 600);
+    assert_eq!(milestone_events, std::vec![(1, 600)]);
 }
-=======
 
 // ---------------------------------------------------------------------------
 // open_dispute
@@ -1635,6 +1640,9 @@ fn reclaim_after_dispute_timeout_refunds_unreleased() {
 
     f.env.ledger().set_timestamp(deadline + 1);
     f.c().reclaim_after_dispute_timeout(&id);
+    let ev = event_data(&f.env, "refunded");
+    let refunded_total: i128 = field(&f.env, &ev, "amount");
+    let milestone_events = milestone_refunded_events(&f.env);
 
     assert_eq!(f.balance(&f.client), 9_000 + 600);
     assert_eq!(f.balance(&f.freelancer), 400);
@@ -1647,19 +1655,12 @@ fn reclaim_after_dispute_timeout_refunds_unreleased() {
     let m0 = data.milestones.get(0).unwrap();
     assert!(m0.released);
     assert_eq!(m0.released_amount, 400);
-    assert_eq!(m0.refunded_amount, 0);
     let m1 = data.milestones.get(1).unwrap();
     assert!(m1.released, "refunded milestone is settled");
-    assert_eq!(m1.released_amount, 0);
-    assert_eq!(m1.refunded_amount, 600);
+    assert_eq!(m1.released_amount, 600);
 
-    let ev = event_data(&f.env, "refunded");
-    let refunded_total: i128 = field(&f.env, &ev, "amount");
     assert_eq!(refunded_total, 600);
-    let refunded_m0: i128 = field(&f.env, &ev, "milestone_0_refunded");
-    let refunded_m1: i128 = field(&f.env, &ev, "milestone_1_refunded");
-    assert_eq!(refunded_m0, 0);
-    assert_eq!(refunded_m1, 600);
+    assert_eq!(milestone_events, std::vec![(1, 600)]);
 
     // Subsequent release/reclaim calls are rejected after the terminal refund.
     assert!(matches!(
@@ -1690,6 +1691,9 @@ fn reclaim_after_dispute_timeout_after_partial_release_marks_refunded_amounts() 
     let deadline = f.c().dispute_deadline(&id);
     f.env.ledger().set_timestamp(deadline + 1);
     f.c().reclaim_after_dispute_timeout(&id);
+    let ev = event_data(&f.env, "refunded");
+    let refunded_total: i128 = field(&f.env, &ev, "amount");
+    let milestone_events = milestone_refunded_events(&f.env);
 
     // Unreleased balance was (400 - 150) + 600 = 850.
     assert_eq!(f.balance(&f.client), 9_000 + 850);
@@ -1700,20 +1704,13 @@ fn reclaim_after_dispute_timeout_after_partial_release_marks_refunded_amounts() 
     let data = f.c().get(&id);
     let m0 = data.milestones.get(0).unwrap();
     assert!(m0.released, "refunded milestone is settled");
-    assert_eq!(m0.released_amount, 150, "already-paid portion is preserved");
-    assert_eq!(m0.refunded_amount, 250, "unreleased remainder was refunded");
+    assert_eq!(m0.released_amount, 400);
     let m1 = data.milestones.get(1).unwrap();
     assert!(m1.released, "refunded milestone is settled");
-    assert_eq!(m1.released_amount, 0);
-    assert_eq!(m1.refunded_amount, 600);
+    assert_eq!(m1.released_amount, 600);
 
-    let ev = event_data(&f.env, "refunded");
-    let refunded_total: i128 = field(&f.env, &ev, "amount");
     assert_eq!(refunded_total, 850);
-    let refunded_m0: i128 = field(&f.env, &ev, "milestone_0_refunded");
-    let refunded_m1: i128 = field(&f.env, &ev, "milestone_1_refunded");
-    assert_eq!(refunded_m0, 250);
-    assert_eq!(refunded_m1, 600);
+    assert_eq!(milestone_events, std::vec![(0, 250), (1, 600)]);
 
     // No milestone can be released or reclaimed after the terminal refund.
     assert!(matches!(

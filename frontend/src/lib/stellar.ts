@@ -28,7 +28,7 @@ import {
   scValToNative,
   xdr,
 } from "@stellar/stellar-sdk";
-import { fromBaseUnits, toBaseUnits, type AssetCode } from "./assets";
+import { formatAmount, getAsset, toBaseUnits, type AssetCode } from "./assets";
 import {
   ContractReadError,
   SubmissionError,
@@ -156,7 +156,10 @@ const DEFAULT_STROOP_ASSET: AssetCode = "USDC";
 export const toStroops = (
   units: string | bigint,
   asset: AssetCode = DEFAULT_STROOP_ASSET,
-): bigint => toBaseUnits(units, asset);
+): bigint => {
+  if (typeof units === "bigint") return units;
+  return toBaseUnits(units, getAsset(asset).decimals);
+};
 
 /**
  * Convert integer base units back to a canonical decimal string for `asset`.
@@ -164,7 +167,7 @@ export const toStroops = (
 export const fromStroops = (
   baseUnits: bigint,
   asset: AssetCode = DEFAULT_STROOP_ASSET,
-): string => fromBaseUnits(baseUnits, asset);
+): string => formatAmount(baseUnits, getAsset(asset).decimals);
 
 // ---------------------------------------------------------------------------
 // Transaction pipeline

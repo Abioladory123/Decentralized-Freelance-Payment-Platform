@@ -426,6 +426,9 @@ describe("HTTP cache headers (issue #294)", () => {
         createdAt: new Date("2026-01-01T01:00:00Z"),
       },
     ] as unknown as Awaited<ReturnType<typeof prisma.chainEvent.findMany>>);
+    vi.spyOn(prisma.dispute, "findMany").mockResolvedValue(
+      [] as unknown as Awaited<ReturnType<typeof prisma.dispute.findMany>>,
+    );
 
     let server!: Server;
     const { createApp } = await import("../app");

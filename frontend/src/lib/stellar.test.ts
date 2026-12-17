@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { scValToNative } from "@stellar/stellar-sdk";
-import { fromBaseUnits, toBaseUnits } from "./assets";
+import { formatAmount, toBaseUnits } from "./assets";
 import {
   fromStroops,
   generateSep0007Uri,
@@ -79,19 +79,19 @@ describe("stroop conversion", () => {
   // case. They now delegate to the single implementation in `lib/assets.ts`,
   // and these assertions pin that they stay identical to it.
   it("matches the shared base-unit helpers across a range of values", () => {
-    for (const units of [0, 1, 1.5, 0.1, 0.3, 123.456789, 2]) {
+    for (const units of ["0", "1", "1.5", "0.1", "0.3", "123.456789", "2"]) {
       expect(toStroops(units)).toBe(toBaseUnits(units, 7));
     }
     for (const stroops of [0n, 1n, 15_000_000n, 3_000_000n]) {
-      expect(fromStroops(stroops)).toBe(fromBaseUnits(stroops, 7));
+      expect(fromStroops(stroops)).toBe(formatAmount(stroops, 7));
     }
   });
 
   it("converts exactly, without a multiply-then-round that a float could skew", () => {
-    expect(toStroops(1.5)).toBe(15_000_000n);
-    expect(toStroops(0.1)).toBe(1_000_000n);
-    expect(fromStroops(15_000_000n)).toBeCloseTo(1.5);
-    expect(fromStroops(toStroops(0.1))).toBeCloseTo(0.1);
+    expect(toStroops("1.5")).toBe(15_000_000n);
+    expect(toStroops("0.1")).toBe(1_000_000n);
+    expect(fromStroops(15_000_000n)).toBe("1.5");
+    expect(fromStroops(toStroops("0.1"))).toBe("0.1");
   });
 });
 

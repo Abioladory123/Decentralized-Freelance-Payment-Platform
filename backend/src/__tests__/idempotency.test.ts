@@ -3,14 +3,26 @@ import express from "express";
 import type { Server } from "node:http";
 import { idempotency, clearIdempotencyCache } from "../middleware/idempotency";
 
+let handlerExecutionCount = 0;
+
+function withTestAuth(app: express.Express): express.Express {
+  app.use((_req, res, next) => {
+    res.locals.stellarAddress = "test-user";
+    next();
+  });
+  return app;
+}
+
 function createTestApp() {
   const app = express();
   app.use(express.json());
+  withTestAuth(app);
 
   // Test endpoint using idempotency middleware
   app.post("/test-idempotent", idempotency(), (req, res) => {
     app.locals.handlerExecutionCount =
       (app.locals.handlerExecutionCount ?? 0) + 1;
+    handlerExecutionCount += 1;
     return res.status(201).json({
       success: true,
       data: req.body,
@@ -24,10 +36,11 @@ function createTestApp() {
 describe("Idempotency Middleware (issue #267)", () => {
   let server: Server;
   let baseUrl: string;
-  let handlerExecutionCount = 0;
+  let mainApp: express.Express;
 
   beforeAll(async () => {
     const app = createTestApp();
+    mainApp = app;
 
     await new Promise<void>((resolve) => {
       server = app.listen(0, "127.0.0.1", resolve);
@@ -46,6 +59,7 @@ describe("Idempotency Middleware (issue #267)", () => {
   beforeEach(() => {
     clearIdempotencyCache();
     handlerExecutionCount = 0;
+    if (mainApp) mainApp.locals.handlerExecutionCount = 0;
   });
 
   it("executes handler normally when Idempotency-Key is not provided", async () => {
@@ -164,6 +178,8 @@ describe("Idempotency Middleware (issue #267)", () => {
   it("does not return a cached response when the same key is reused on a different route", async () => {
     const app = express();
     app.use(express.json());
+    withTestAuth(app);
+    withTestAuth(app);
 
     let routeAExecutions = 0;
     let routeBExecutions = 0;
@@ -225,6 +241,8 @@ describe("Idempotency Middleware (issue #267)", () => {
   it("expires cached idempotency records after the configured TTL", async () => {
     const app = express();
     app.use(express.json());
+    withTestAuth(app);
+    withTestAuth(app);
 
     let executions = 0;
     app.post("/ttl-endpoint", idempotency({ ttlMs: 50 }), (_req, res) => {
@@ -281,6 +299,8 @@ describe("Idempotency Middleware (issue #267)", () => {
   it("does not cache 4xx error responses so the request can be retried after correction", async () => {
     const app = express();
     app.use(express.json());
+    withTestAuth(app);
+    withTestAuth(app);
 
     let executions = 0;
     app.post("/validated-endpoint", idempotency(), (req, res) => {

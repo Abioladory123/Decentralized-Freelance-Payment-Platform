@@ -147,14 +147,26 @@ export function idempotency(options: IdempotencyOptions = {}): RequestHandler {
   const cacheableStatuses = new Set(options.cacheableStatuses ?? DEFAULT_CACHEABLE_STATUSES);
   const scope = options.scope;
 
+  // Per-middleware in-memory cache so independent app instances do not share
+  // idempotency state unless an external shared store is supplied.
+  const localCache = new Map<string, CachedResponse>();
+  const localInFlight = new Map<string, InFlightEntry>();
   const store: IdempotencyStore = options.store ?? {
-    get: (k) => idempotencyCache.get(k),
+    get: (k) => localCache.get(k),
     set: (k, v) => {
-      idempotencyCache.set(k, v);
-      enforceBounds(maxEntries, Date.now());
+      localCache.set(k, v);
+      const now = Date.now();
+      for (const [key, record] of localCache) {
+        if (record.expiresAt <= now) localCache.delete(key);
+      }
+      while (localCache.size > maxEntries) {
+        const oldestKey = localCache.keys().next().value;
+        if (oldestKey === undefined) break;
+        localCache.delete(oldestKey);
+      }
     },
     delete: (k) => {
-      idempotencyCache.delete(k);
+      localCache.delete(k);
     },
   };
 
@@ -182,7 +194,7 @@ export function idempotency(options: IdempotencyOptions = {}): RequestHandler {
     const cached = await store.get(cacheKey);
     if (cached && now < cached.expiresAt) {
       if (cached.payloadHash !== payloadHash) {
-        return res.status(409).json({
+        return res.status(422).json({
           error: {
             code: "IDEMPOTENCY_CONFLICT",
             message: "Idempotency key already used with different request parameters",
@@ -198,10 +210,10 @@ export function idempotency(options: IdempotencyOptions = {}): RequestHandler {
     }
 
     // Concurrent duplicate handling: wait for the in-flight request to finish.
-    const existing = inFlight.get(cacheKey);
+    const existing = localInFlight.get(cacheKey);
     if (existing) {
       if (existing.payloadHash !== payloadHash) {
-        return res.status(409).json({
+        return res.status(422).json({
           error: {
             code: "IDEMPOTENCY_CONFLICT",
             message: "Idempotency key already in use with different request parameters",
@@ -221,11 +233,11 @@ export function idempotency(options: IdempotencyOptions = {}): RequestHandler {
       resolveInFlight = resolve;
     });
     const entry: InFlightEntry = { payloadHash, promise, resolve: resolveInFlight };
-    inFlight.set(cacheKey, entry);
+    localInFlight.set(cacheKey, entry);
 
     const releaseInFlight = (value: CachedResponse | null) => {
-      if (inFlight.get(cacheKey) === entry) {
-        inFlight.delete(cacheKey);
+      if (localInFlight.get(cacheKey) === entry) {
+        localInFlight.delete(cacheKey);
       }
       resolveInFlight(value);
     };

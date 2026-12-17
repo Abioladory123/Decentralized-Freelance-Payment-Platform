@@ -102,6 +102,9 @@ export default function DisputeEvidence({
         err instanceof Error ? err.message : "Could not load dispute evidence",
       );
     }
+    // `limits` and `usage` are only fallbacks for the legacy bare-array shape;
+    // re-running the initial load when they change would loop after setState.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [disputeId, publicKey, signMessage]);
 
   useEffect(() => {

@@ -5,6 +5,7 @@ import {
   type ReceiptEvent,
   type ReceiptJob,
 } from "../lib/receipt";
+import { registerAsset } from "../lib/assets";
 
 const GENERATED_AT = new Date("2026-03-01T09:00:00.000Z");
 
@@ -340,6 +341,11 @@ describe("buildEscrowReceipt dispute and reclaim accounting", () => {
   ])(
     "conserves deposited funds across $decimals-decimal assets",
     ({ asset, decimals, total, released, disputed }) => {
+      registerAsset({
+        symbol: asset,
+        decimals,
+        configKey: asset === "XLM" ? "XLM_CONTRACT_ID" : "USDC_CONTRACT_ID",
+      });
       const totalBase = toBase(total, decimals);
       const releasedBase = toBase(released, decimals);
       const disputedBase = toBase(disputed, decimals);

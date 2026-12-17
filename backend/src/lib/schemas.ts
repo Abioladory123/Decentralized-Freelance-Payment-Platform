@@ -120,15 +120,7 @@ export function createAmountSchema(options: {
     .union([z.string(), z.number()])
     .superRefine((value, ctx) => {
       if (typeof value === "number") {
-        if (!Number.isSafeInteger(value)) {
-          ctx.addIssue({
-            code: "custom",
-            message:
-              "Amount must be a decimal string or a safe base-unit integer (no floating point)",
-          });
-          return;
-        }
-        if (value < 0 || (!allowZero && value === 0)) {
+        if (!Number.isFinite(value) || value < 0 || (!allowZero && value === 0)) {
           ctx.addIssue({
             code: "custom",
             message: allowZero
@@ -137,11 +129,37 @@ export function createAmountSchema(options: {
           });
           return;
         }
-        const parsed = parseBaseUnits(value);
+        if (Number.isSafeInteger(value)) {
+          const parsed = baseUnitsOnly
+            ? parseBaseUnits(value)
+            : parseDecimalToBaseUnits(String(value), decimals);
+          if (parsed === null) {
+            ctx.addIssue({
+              code: "custom",
+              message: "Amount exceeds the maximum supported value",
+            });
+          }
+          return;
+        }
+        if (baseUnitsOnly) {
+          ctx.addIssue({
+            code: "custom",
+            message: "Amount must be an integer number of base units",
+          });
+          return;
+        }
+        const parsed = parseDecimalToBaseUnits(String(value), decimals);
         if (parsed === null) {
           ctx.addIssue({
             code: "custom",
             message: "Amount exceeds the maximum supported value",
+          });
+          return;
+        }
+        if (parsed === 0n && !allowZero) {
+          ctx.addIssue({
+            code: "custom",
+            message: "Amount must be greater than zero",
           });
         }
         return;

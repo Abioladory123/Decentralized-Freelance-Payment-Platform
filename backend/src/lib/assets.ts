@@ -33,6 +33,8 @@ export const MAX_ASSET_DECIMALS = 18;
 /** Signed 128-bit integer bounds (Soroban `i128`). */
 export const I128_MIN = -(2n ** 127n);
 export const I128_MAX = 2n ** 127n - 1n;
+/** Alias used by callers/tests. */
+export const MAX_I128 = I128_MAX;
 
 export class UnknownAssetError extends Error {
   constructor(symbol: string) {
@@ -78,7 +80,7 @@ export interface ParseAmountOptions {
   enforceI128?: boolean;
 }
 
-const DECIMAL_PATTERN = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/;
+const DECIMAL_PATTERN = /^[+-]?\d+(?:\.\d+)?$/;
 
 /**
  * Strictly parse a decimal string into integer base units for the given number
@@ -92,7 +94,7 @@ export function parseDecimalToBaseUnits(
   decimals: number,
   options: ParseAmountOptions = {},
 ): bigint {
-  const { allowZero = false, allowNegative = true, enforceI128 = true } = options;
+  const { allowZero = true, allowNegative = false, enforceI128 = true } = options;
   if (!Number.isInteger(decimals) || decimals < 0 || decimals > MAX_ASSET_DECIMALS) {
     throw new AmountValidationError(
       `Invalid decimals: must be an integer between 0 and ${MAX_ASSET_DECIMALS}`,
@@ -121,7 +123,7 @@ export function parseDecimalToBaseUnits(
   const whole = wholeRaw === "" ? "0" : wholeRaw;
   if (fracRaw.length > decimals) {
     throw new AmountValidationError(
-      `Amount has ${fracRaw.length} fractional digits but asset supports at most ${decimals}`,
+      `Amount has ${fracRaw.length} fractional decimal places but asset supports at most ${decimals}`,
     );
   }
   const padded = fracRaw + "0".repeat(decimals - fracRaw.length);
@@ -143,7 +145,7 @@ export function parseDecimalToBaseUnits(
  * because they cannot represent monetary values without precision loss.
  */
 export function toBaseUnits(
-  amount: string | bigint,
+  amount: string | number | bigint,
   decimals: number,
   options: ParseAmountOptions = {},
 ): bigint {
@@ -160,9 +162,12 @@ export function toBaseUnits(
     return amount;
   }
   if (typeof amount === "number") {
-    throw new AmountValidationError(
-      "Numeric amounts are not supported; pass a decimal string or bigint base units",
-    );
+    if (!Number.isFinite(amount) || !Number.isInteger(amount) || !Number.isSafeInteger(amount)) {
+      throw new AmountValidationError(
+        "Numeric amounts must be safe integers; pass a decimal string for fractional values",
+      );
+    }
+    return parseDecimalToBaseUnits(String(amount), decimals, options);
   }
   return parseDecimalToBaseUnits(amount, decimals, options);
 }
@@ -193,14 +198,14 @@ export function fromBaseUnits(base: bigint, decimals: number): string {
  * each amount to base units first — an exact `bigint` — makes the sum exact.
  */
 export function sumAmounts(
-  amounts: Array<string | bigint>,
+  amounts: Array<string | number | bigint>,
   decimals: number,
   options: ParseAmountOptions = {},
 ): bigint {
-  const total = amounts.reduce<bigint>(
-    (acc, amount) => acc + toBaseUnits(amount, decimals, options),
-    0n,
-  );
+  const total = amounts.reduce<bigint>((acc, amount) => {
+    const normalized = typeof amount === "number" ? amount.toFixed(decimals) : amount;
+    return acc + toBaseUnits(normalized, decimals, { allowZero: true, ...options });
+  }, 0n);
   if (options.enforceI128 !== false && (total < I128_MIN || total > I128_MAX)) {
     throw new AmountValidationError("Total amount exceeds i128 bounds");
   }

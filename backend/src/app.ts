@@ -1,7 +1,7 @@
 import express, { type RequestHandler } from "express";
 import helmet from "helmet";
 import cors from "cors";
-import rateLimit from "express-rate-limit";
+import rateLimit, { MemoryStore } from "express-rate-limit";
 import swaggerUi from "swagger-ui-express";
 
 import { config } from "./config";
@@ -15,6 +15,7 @@ import { requireJsonContentType } from "./middleware/contentType";
 import { errorHandler } from "./middleware/errorHandler";
 import { notFoundHandler } from "./middleware/notFound";
 import { createAuthRateLimiter } from "./middleware/rateLimit";
+import { logger } from "./lib/logger";
 import { createRedisClient, RedisStore } from "./lib/redisRateLimiter";
 import { usersRouter } from "./routes/users";
 import { jobsRouter } from "./routes/jobs";
@@ -34,6 +35,10 @@ import { telemetryRouter } from "./routes/telemetry";
 import { tracingMiddleware } from "./lib/tracing";
 import { metricsMiddleware } from "./lib/metrics";
 import { metricsRouter } from "./routes/metrics";
+
+// Shared in-memory fallback store: limiter counters are shared by every app
+// instance in the same process (mirrors the Redis store across replicas).
+const sharedMemoryAuthStore = new MemoryStore();
 
 /**
  * Access logging (issue #27).
@@ -57,17 +62,15 @@ export function requestLogger(): RequestHandler {
     res.on("finish", () => {
       const durationMs = Number(process.hrtime.bigint() - startedAt) / 1e6;
       const traceId = res.locals?.traceId || (req as unknown as { traceId?: string })?.traceId;
-      console.log(
-        JSON.stringify({
-          level: "info",
-          event: "http_request",
-          ...(traceId ? { traceId } : {}),
-          method: req.method,
-          path: redactSensitiveUrl(req.originalUrl),
-          status: res.statusCode,
-          durationMs: Number(durationMs.toFixed(3)),
-        }),
-      );
+      logger.info({
+        level: "info",
+        event: "http_request",
+        ...(traceId ? { traceId } : {}),
+        method: req.method,
+        path: redactSensitiveUrl(req.originalUrl),
+        status: res.statusCode,
+        durationMs: Number(durationMs.toFixed(3)),
+      });
     });
     next();
   };
@@ -158,6 +161,10 @@ export async function createApp() {
     // Continue with in-memory limiter as fallback
   }
 
+  // When Redis is not configured, auth limiters still share one explicit store
+  // so their counters are consistent across limiter instances.
+  const sharedAuthStore = redisStore ?? sharedMemoryAuthStore;
+
   // Global rate limiter: 100 requests per 60s per IP (issue #262: standard RateLimit-* headers)
   app.use(
     rateLimit({
@@ -165,7 +172,7 @@ export async function createApp() {
       max: 100,
       standardHeaders: true,
       legacyHeaders: false,
-      store: redisStore,
+      store: sharedAuthStore,
     }),
   );
 
@@ -188,14 +195,16 @@ export async function createApp() {
   const authLimit = {
     windowMs: config.AUTH_RATE_LIMIT_WINDOW_MS,
     max: config.AUTH_RATE_LIMIT_MAX,
-    store: redisStore,
+    store: sharedAuthStore,
+    prefix: "auth-verify",
   };
   app.use(
     "/api/users/challenge",
     createAuthRateLimiter({
       windowMs: 60_000,
       max: Math.min(10, config.AUTH_RATE_LIMIT_MAX),
-      store: redisStore,
+      store: sharedAuthStore,
+      prefix: "auth-challenge",
     }),
   );
   app.use("/api/users/auth", createAuthRateLimiter(authLimit));

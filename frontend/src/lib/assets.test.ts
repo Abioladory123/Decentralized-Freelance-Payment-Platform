@@ -1,8 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  CANONICAL_TESTNET_USDC_CONTRACT_ID,
-  CANONICAL_TESTNET_XLM_CONTRACT_ID,
-  configuredContractId,
   formatAmount,
   fromBaseUnits,
   getAsset,
@@ -14,7 +11,7 @@ describe("asset registry", () => {
   it("converts amounts using each asset's decimals", () => {
     expect(toBaseUnits("1.5", getAsset("USDC").decimals)).toBe(15_000_000n);
     expect(toBaseUnits("0.1", getAsset("XLM").decimals)).toBe(1_000_000n);
-    expect(toBaseUnits(2, getAsset("USDC").decimals)).toBe(20_000_000n);
+    expect(toBaseUnits("2", getAsset("USDC").decimals)).toBe(20_000_000n);
   });
 
   it("round-trips base units back to a display amount", () => {
@@ -101,7 +98,7 @@ describe("strict decimal parsing", () => {
   });
 
   it("rejects non-finite numbers passed as amounts", () => {
-    expect(() => toBaseUnits(Number.NaN, 7)).toThrow();
-    expect(() => toBaseUnits(Number.POSITIVE_INFINITY, 7)).toThrow();
+    expect(() => toBaseUnits(Number.NaN as unknown as string, 7)).toThrow();
+    expect(() => toBaseUnits(Number.POSITIVE_INFINITY as unknown as string, 7)).toThrow();
   });
 });

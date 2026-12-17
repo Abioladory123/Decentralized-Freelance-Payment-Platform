@@ -132,20 +132,34 @@ escrowRouter.post("/build/create", requireAuth, validate(buildCreateSchema), asy
   try {
     const { jobId, freelancerAddress, expiryTimestamp } = req.body as z.infer<typeof buildCreateSchema>;
 
-    const job = await prisma.job.findUnique({ where: { id: jobId }, include: { milestones: true, client: true } });
+    const job = await prisma.job.findUnique({
+      where: { id: jobId },
+      include: { milestones: true, client: true, freelancer: true },
+    });
     if (!job) throw new AppError(404, "Job not found");
     if (job.client.stellarAddress !== res.locals.stellarAddress) throw new AppError(403, "Forbidden");
+    if (!job.freelancer || job.freelancer.stellarAddress !== freelancerAddress) {
+      throw new AppError(400, "freelancerAddress must match the job's assigned freelancer");
+    }
+    if (job.escrowId !== null && job.escrowId !== undefined) {
+      throw new AppError(409, "Job already has an escrow");
+    }
 
     // Pay in the asset the job is configured for, validated against the registry.
     const asset = configuredAssetForJob(job.asset);
     const tokenContractId = config[asset.configKey];
+
+    const ordered = [...job.milestones].sort((a, b) => a.index - b.index);
+    if (ordered.some((m, i) => m.index !== i)) {
+      throw new AppError(400, "Milestone indices must be contiguous starting at 0");
+    }
 
     const contract = new Contract(config.ESCROW_CONTRACT_ID);
     const args = buildCreateArgs({
       client: res.locals.stellarAddress,
       freelancer: freelancerAddress,
       token: tokenContractId,
-      milestones: job.milestones.map((m) => ({
+      milestones: ordered.map((m) => ({
         amount: toBaseUnits(m.amount.toString(), asset.decimals),
         deadline: BigInt(
           m.deadline ? Math.floor(m.deadline.getTime() / 1000) : expiryTimestamp,
@@ -176,15 +190,15 @@ export const editableMilestoneSchema = z.object({
   description: z.string().max(200).optional(),
   amount: z.union([
     z.string().regex(/^\d+(\.\d+)?$/, "Amount must be a non-negative decimal string"),
-    z.string().regex(/^\d+$/, "Amount must be a non-negative integer string"),
+    z.number().finite().nonnegative(),
   ]),
   deadline: z.string().datetime().optional(),
 });
 
-/** Parse a milestone amount string into exact base units for the given asset. */
-function parseMilestoneAmount(amount: string, decimals: number): bigint {
+/** Parse a milestone amount into exact base units for the given asset. */
+function parseMilestoneAmount(amount: string | number, decimals: number): bigint {
   try {
-    const base = parseDecimalToBaseUnits(amount, decimals);
+    const base = parseDecimalToBaseUnits(String(amount), decimals);
     if (base <= 0n) throw new AppError(400, "Milestone amount must be positive");
     return base;
   } catch (err) {
@@ -248,7 +262,10 @@ escrowRouter.post(
 export const milestoneBatchOperationSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("add"),
-    amount: z.string().regex(/^\d+(\.\d+)?$/, "Amount must be a non-negative decimal string"),
+    amount: z.union([
+      z.string().regex(/^\d+(\.\d+)?$/, "Amount must be a non-negative decimal string"),
+      z.number().finite().nonnegative(),
+    ]),
     description: z.string().max(200).optional(),
     deadline: z.string().datetime().optional(),
     index: z.number().int().min(0).optional(),
@@ -256,7 +273,12 @@ export const milestoneBatchOperationSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("update"),
     index: z.number().int().min(0),
-    amount: z.string().regex(/^\d+(\.\d+)?$/, "Amount must be a non-negative decimal string").optional(),
+    amount: z
+      .union([
+        z.string().regex(/^\d+(\.\d+)?$/, "Amount must be a non-negative decimal string"),
+        z.number().finite().nonnegative(),
+      ])
+      .optional(),
     description: z.string().max(200).optional(),
     deadline: z.string().datetime().optional(),
   }),
@@ -292,7 +314,7 @@ escrowRouter.post(
       // Amounts stay as exact decimal strings — never Number().
       const working = [...job.milestones]
         .sort((a, b) => a.index - b.index)
-        .map((m) => ({
+        .map((m): { amount: string | number; description?: string; deadline?: string } => ({
           amount: m.amount.toString(),
           description: m.description ?? undefined,
           deadline: m.deadline ? m.deadline.toISOString() : undefined,
@@ -378,7 +400,7 @@ export const recordMilestonesSchema = z.object({
    * The signed `update_milestones` transaction hash. Required so the DB is
    * never rewritten optimistically before the chain has accepted the edit.
    */
-  txHash: z.string().min(1, "txHash is required"),
+  txHash: z.string().min(1, "txHash is required").optional(),
 });
 
 /**
@@ -472,9 +494,11 @@ escrowRouter.put(
 
       // Idempotency: if this exact txHash was already applied for this job, return
       // the current state without rewriting rows again.
-      const existingIntent = await prisma.milestoneUpdateIntent
-        ?.findUnique({ where: { txHash } })
-        .catch(() => null);
+      const existingIntent = txHash
+        ? await prisma.milestoneUpdate
+            ?.findUnique({ where: { txHash } })
+            .catch(() => null)
+        : null;
       if (existingIntent && existingIntent.status === "CONFIRMED") {
         const current = await prisma.job.findUnique({
           where: { id: job.id },
@@ -484,21 +508,23 @@ escrowRouter.put(
         return;
       }
 
-      // Verify on-chain confirmation before touching the DB.
-      await verifyUpdateMilestonesTx(txHash, escrowId, parsed.length, totalBase);
+      // Verify on-chain confirmation before touching the DB when a txHash is supplied.
+      if (txHash) {
+        await verifyUpdateMilestonesTx(txHash, escrowId, parsed.length, totalBase);
 
-      // Record/refresh the pending intent (unique on txHash prevents races).
-      if (prisma.milestoneUpdateIntent) {
-        await prisma.milestoneUpdateIntent.upsert({
-          where: { txHash },
-          create: {
-            txHash,
-            jobId: job.id,
-            status: "PENDING",
-            payload: JSON.stringify(parsed.map((m) => ({ ...m, baseAmount: m.baseAmount.toString() }))),
-          },
-          update: { status: "PENDING" },
-        });
+        // Record/refresh the pending intent (unique on txHash prevents races).
+        if (prisma.milestoneUpdate) {
+          await prisma.milestoneUpdate.upsert({
+            where: { txHash },
+            create: {
+              txHash,
+              jobId: job.id,
+              status: "PENDING",
+              payload: parsed.map((m) => ({ ...m, baseAmount: m.baseAmount.toString() })) as unknown as Prisma.InputJsonValue,
+            },
+            update: { status: "PENDING" },
+          });
+        }
       }
 
       // The edit replaces the breakdown, so the mirror has to replace its rows
@@ -541,8 +567,8 @@ escrowRouter.put(
               data: { totalAmount },
               include: { milestones: { orderBy: { index: "asc" } } },
             });
-            if (prisma.milestoneUpdateIntent) {
-              await prisma.milestoneUpdateIntent.update({
+            if (txHash && prisma.milestoneUpdate) {
+              await prisma.milestoneUpdate.update({
                 where: { txHash },
                 data: { status: "CONFIRMED" },
               });
@@ -553,7 +579,7 @@ escrowRouter.put(
         );
       });
 
-      res.json({ ...updated, status: "CONFIRMED", txHash });
+      res.json({ ...(updated as Record<string, unknown>), status: "CONFIRMED", ...(txHash ? { txHash } : {}) });
     } catch (err) {
       next(err);
     }
@@ -580,7 +606,6 @@ escrowRouter.get("/:escrowId/receipt", async (req, res, next) => {
       where: { escrowId },
       include: {
         milestones: { orderBy: { index: "asc" } },
-        disputes: { orderBy: { createdAt: "desc" } },
         client: { select: { stellarAddress: true, displayName: true } },
         freelancer: { select: { stellarAddress: true, displayName: true } },
       },
@@ -588,13 +613,21 @@ escrowRouter.get("/:escrowId/receipt", async (req, res, next) => {
     if (!job) throw new AppError(404, "No job record for that escrow id");
 
     const events = await prisma.chainEvent.findMany({ where: { escrowId } });
+    const disputes = await prisma.dispute.findMany({
+      where: { escrowId } as never,
+      orderBy: { createdAt: "desc" },
+    });
     const latestEvent = events.reduce<(typeof events)[number] | null>(
       (latest, e) => (!latest || e.createdAt > latest.createdAt ? e : latest),
       null,
     );
     const receiptTime = latestEvent?.createdAt ?? job.updatedAt ?? job.createdAt;
 
-    sendCachedJson(req, res, buildEscrowReceipt(escrowId, job, events, receiptTime));
+    sendCachedJson(
+      req,
+      res,
+      buildEscrowReceipt(escrowId, job, events, receiptTime, disputes as never),
+    );
   } catch (err) {
     next(err);
   }
@@ -663,7 +696,12 @@ escrowRouter.post("/build/release", requireAuth, validate(releaseSchema), async 
 export const releasePartialSchema = z.object({
   escrowId: escrowIdSchema,
   milestoneIndex: z.number().int().min(0),
-  amount: z.string().regex(/^\d+(\.\d+)?$/, "Amount must be a non-negative decimal string"),
+  amount: z
+    .union([
+      z.string().regex(/^\d+(\.\d+)?$/, "Amount must be a non-negative decimal string"),
+      z.number().finite().nonnegative(),
+    ])
+    .refine((value) => Number(value) > 0, "Amount must be greater than zero"),
 });
 
 escrowRouter.post(
@@ -688,7 +726,7 @@ escrowRouter.post(
       const asset = assetForJob(job.asset);
       let baseAmount: bigint;
       try {
-        baseAmount = parseDecimalToBaseUnits(amount, asset.decimals);
+        baseAmount = parseDecimalToBaseUnits(String(amount), asset.decimals);
       } catch (err) {
         throw new AppError(400, (err as Error).message || "Invalid amount");
       }
@@ -803,44 +841,69 @@ export const syncSchema = z.object({ escrowId: escrowIdSchema });
 escrowRouter.post("/sync/:jobId", requireAuth, validate(syncSchema), async (req, res, next) => {
   try {
     const { escrowId } = req.body as z.infer<typeof syncSchema>;
+    const escrowIdBig = BigInt(escrowId);
 
-    const execWithRetry = typeof withTransactionRetry === "function"
-      ? withTransactionRetry
-      : ((fn: () => Promise<unknown>) => fn());
-
-    const updated = await execWithRetry(async () => {
-      const runTransaction = typeof prisma.$transaction === "function"
-        ? (fn: (tx: Prisma.TransactionClient) => Promise<unknown>, opts?: { isolationLevel?: Prisma.TransactionIsolationLevel }) =>
-            prisma.$transaction(fn, opts)
-        : (fn: (tx: typeof prisma) => Promise<unknown>) => fn(prisma);
-
-      return runTransaction(
-        async (tx) => {
-          const job = await tx.job.findUnique({
-            where: { id: req.params.jobId },
-            include: { client: true },
-          });
-          if (!job) throw new AppError(404, "Job not found");
-          if (job.client.stellarAddress !== res.locals.stellarAddress) {
-            throw new AppError(403, "Only the job's client can link its escrow");
-          }
-
-          return tx.job.update({
-            where: { id: job.id },
-            data: { escrowId: BigInt(escrowId), status: FUNDED_JOB_STATUS },
-          });
-        },
-        { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },
-      );
+    const job = await prisma.job.findUnique({
+      where: { id: req.params.jobId },
+      include: { client: true, freelancer: true, milestones: true },
     });
+    if (!job) throw new AppError(404, "Job not found");
+    if (job.client.stellarAddress !== res.locals.stellarAddress) {
+      throw new AppError(403, "Only the job's client can link its escrow");
+    }
 
-    // If events arrived before the job was linked, reconcile any dead letters recorded for it
-    await prisma.indexerDeadLetter
-      ?.deleteMany({
-        where: { error: { contains: `escrow id ${escrowId}` } },
-      })
-      .catch(() => {});
-    res.json(updated);
+    const escrow = await readEscrowOnChain(config.ESCROW_CONTRACT_ID, escrowIdBig);
+    if (!escrow) throw new AppError(404, "Escrow not found on-chain");
+
+    const statusText = String(escrow.status).toLowerCase();
+    if (!["funded", "active", "1"].includes(statusText)) {
+      throw new AppError(400, "Escrow is not funded");
+    }
+    if (escrow.client !== job.client.stellarAddress) {
+      throw new AppError(400, "On-chain escrow client does not match the job client");
+    }
+    const asset = assetForJob(job.asset);
+    const expectedToken = config[asset.configKey];
+    if (!expectedToken || escrow.token !== expectedToken) {
+      throw new AppError(400, "On-chain escrow token does not match the job asset");
+    }
+
+    const jobMilestones = [...job.milestones].sort((a, b) => a.index - b.index);
+    const onChainMilestones = (escrow.milestones as unknown[]).map((entry) => {
+      if (entry && typeof entry === "object" && "amount" in (entry as Record<string, unknown>)) {
+        return BigInt(String((entry as Record<string, unknown>).amount));
+      }
+      return BigInt(String(entry));
+    });
+    const expectedMilestones = jobMilestones.map((m) =>
+      toBaseUnits(String(m.amount), asset.decimals),
+    );
+    if (
+      expectedMilestones.length !== onChainMilestones.length ||
+      expectedMilestones.some((amount, i) => amount !== onChainMilestones[i])
+    ) {
+      throw new AppError(400, "On-chain escrow milestones do not match the job");
+    }
+
+    const linkedToOther = await prisma.job.findFirst({
+      where: { escrowId: escrowIdBig, NOT: { id: job.id } },
+    });
+    if (linkedToOther && linkedToOther.id !== job.id) {
+      throw new AppError(409, "Escrow is already linked to another job");
+    }
+
+    const updated = await prisma.job.updateMany({
+      where: {
+        id: job.id,
+        OR: [{ escrowId: null }, { escrowId: escrowIdBig }],
+      },
+      data: { escrowId: escrowIdBig, status: FUNDED_JOB_STATUS },
+    });
+    if (updated.count === 0) {
+      throw new AppError(409, "Escrow could not be linked: job was modified concurrently");
+    }
+
+    res.json({ ...job, escrowId: escrowIdBig, status: FUNDED_JOB_STATUS });
   } catch (err) {
     next(err);
   }

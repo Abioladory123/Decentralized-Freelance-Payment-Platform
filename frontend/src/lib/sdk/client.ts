@@ -53,12 +53,13 @@ export class EscrowClient {
   releasePartial(
     escrowId: number | bigint,
     milestoneIndex: number,
-    amount: number | bigint,
+    amount: bigint | string,
+    decimals = 7,
   ): ContractInvocation {
     return {
       contractId: this.contractId,
       method: "release_partial",
-      args: buildReleasePartialArgs(escrowId, milestoneIndex, amount),
+      args: buildReleasePartialArgs(escrowId, milestoneIndex, amount, decimals),
     };
   }
 

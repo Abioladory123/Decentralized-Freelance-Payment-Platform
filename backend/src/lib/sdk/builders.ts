@@ -9,7 +9,7 @@ import { parseAmountToBaseUnits, assertI128 } from "../amounts";
  * inputs are rejected because they cannot represent values above 2^53 or
  * preserve extra fractional precision.
  */
-export type MonetaryInput = bigint | string;
+export type MonetaryInput = bigint | string | number;
 
 function toBaseUnits(value: MonetaryInput, decimals: number, label: string): bigint {
   if (typeof value === "number") {
@@ -42,7 +42,7 @@ export function buildReleasePartialArgs(
   escrowId: number | bigint,
   milestoneIndex: number,
   amount: MonetaryInput,
-  decimals: number,
+  decimals = 7,
 ): xdr.ScVal[] {
   const baseUnits = toBaseUnits(amount, decimals, "release_partial amount");
   return [scU64(escrowId), scU32(milestoneIndex), scI128(baseUnits)];
@@ -115,7 +115,7 @@ export function buildApproveArgs(
   arbitrator: string,
   clientShare: MonetaryInput,
   freelancerShare: MonetaryInput,
-  decimals: number,
+  decimals = 7,
 ): xdr.ScVal[] {
   const clientShareBaseUnits = toBaseUnits(clientShare, decimals, "client share");
   const freelancerShareBaseUnits = toBaseUnits(freelancerShare, decimals, "freelancer share");
@@ -132,7 +132,7 @@ export function buildArbitrateArgs(
   disputeId: number | bigint,
   clientShare: MonetaryInput,
   freelancerShare: MonetaryInput,
-  decimals: number,
+  decimals = 7,
 ): xdr.ScVal[] {
   const clientShareBaseUnits = toBaseUnits(clientShare, decimals, "client share");
   const freelancerShareBaseUnits = toBaseUnits(freelancerShare, decimals, "freelancer share");
@@ -144,7 +144,7 @@ export function buildArbitrateArgs(
 }
 
 /** `escrow.create(client: Address, freelancer: Address, token: Address, milestones: Vec<Milestone>, expiry: u64)` */
-export function buildCreateArgs(input: CreateArgsInput, decimals: number): xdr.ScVal[] {
+export function buildCreateArgs(input: CreateArgsInput, decimals = 7): xdr.ScVal[] {
   const milestones = input.milestones.map((milestone) => ({
     ...milestone,
     amount: toBaseUnits(milestone.amount, decimals, "milestone amount"),
@@ -161,7 +161,7 @@ export function buildCreateArgs(input: CreateArgsInput, decimals: number): xdr.S
 /** `escrow.update_milestones(escrow_id: u64, milestones: Vec<Milestone>)` */
 export function buildUpdateMilestonesArgs(
   input: UpdateMilestonesArgsInput,
-  decimals: number,
+  decimals = 7,
 ): xdr.ScVal[] {
   const milestones = input.milestones.map((milestone) => ({
     ...milestone,

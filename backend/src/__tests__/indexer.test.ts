@@ -1831,6 +1831,7 @@ class FakeMilestoneStore implements MilestoneReleaseStores {
       amount: string;
       releasedAmount: string;
       releasedAt: Date | null;
+      releaseEventIds: string[];
     }
   >();
   private seq = 0;
@@ -1852,6 +1853,7 @@ class FakeMilestoneStore implements MilestoneReleaseStores {
         amount: spec.amount,
         releasedAmount: spec.releasedAmount ?? "0",
         releasedAt: null,
+        releaseEventIds: [],
       });
     });
     return id;
@@ -1889,6 +1891,7 @@ class FakeMilestoneStore implements MilestoneReleaseStores {
             status: m.status,
             amount: m.amount,
             releasedAmount: m.releasedAmount,
+            releaseEventIds: m.releaseEventIds,
           })),
       };
     },
@@ -1924,13 +1927,19 @@ class FakeMilestoneStore implements MilestoneReleaseStores {
       data,
     }: {
       where: { id: string };
-      data: { status?: MilestoneStatus; releasedAt?: Date; releasedAmount?: string };
+      data: {
+        status?: MilestoneStatus;
+        releasedAt?: Date;
+        releasedAmount?: string;
+        releaseEventIds?: string[];
+      };
     }) => {
       for (const row of this.milestones.values()) {
         if (row.id !== where.id) continue;
         if (data.status !== undefined) row.status = data.status;
         if (data.releasedAt !== undefined) row.releasedAt = data.releasedAt;
         if (data.releasedAmount !== undefined) row.releasedAmount = data.releasedAmount;
+        if (data.releaseEventIds !== undefined) row.releaseEventIds = data.releaseEventIds;
       }
       return {};
     },

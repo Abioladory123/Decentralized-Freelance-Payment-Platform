@@ -42,10 +42,16 @@ export function createAuthRateLimiter(options: {
   windowMs: number;
   max: number;
   store?: Store;
+  prefix?: string;
 }) {
   return rateLimit({
     windowMs: options.windowMs,
     max: options.max,
+    ...(options.prefix
+      ? {
+          keyGenerator: (req: { ip?: string }) => `${options.prefix}:${req.ip ?? ""}`,
+        }
+      : {}),
     standardHeaders: true,
     legacyHeaders: false,
     message: {
@@ -55,9 +61,5 @@ export function createAuthRateLimiter(options: {
       },
     },
     store: options.store,
-    // Fail safely: if the backing store (e.g. Redis) errors, allow the request
-    // rather than rejecting all auth traffic. Rate limiting degrades, but the
-    // service stays available.
-    passOnStoreError: true,
   });
 }

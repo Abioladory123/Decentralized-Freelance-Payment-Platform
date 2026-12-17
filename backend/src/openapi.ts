@@ -1655,6 +1655,41 @@ registry.registerPath({
 });
 
 registry.registerPath({
+  method: "patch",
+  path: "/api/webhooks/{id}",
+  tags: ["Webhooks"],
+  summary: "Enable or disable a webhook subscription",
+  request: {
+    params: z.object({ id: z.string() }),
+    body: {
+      content: {
+        "application/json": {
+          schema: z.object({ isActive: z.boolean() }),
+        },
+      },
+    },
+  },
+  responses: {
+    200: json(webhookSubscription, "The updated webhook subscription"),
+    404: errors[404],
+  },
+});
+
+registry.registerPath({
+  method: "post",
+  path: "/api/webhooks/{id}/rotate-secret",
+  tags: ["Webhooks"],
+  summary: "Rotate a webhook subscription signing secret",
+  request: {
+    params: z.object({ id: z.string() }),
+  },
+  responses: {
+    200: json(z.object({ id: z.string(), secret: z.string() }), "New signing secret"),
+    404: errors[404],
+  },
+});
+
+registry.registerPath({
   method: "delete",
   path: "/api/webhooks/{id}",
   tags: ["Webhooks"],

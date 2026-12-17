@@ -1067,8 +1067,8 @@ impl EscrowContract {
         for (index, amount) in refunded_milestones.iter() {
             MilestoneRefunded {
                 escrow_id,
-                index: *index,
-                amount: *amount,
+                index,
+                amount,
             }
             .publish(&env);
         }
@@ -1186,8 +1186,8 @@ impl EscrowContract {
         for (index, amount) in refunded_milestones.iter() {
             MilestoneRefunded {
                 escrow_id,
-                index: *index,
-                amount: *amount,
+                index,
+                amount,
             }
             .publish(&env);
         }
@@ -1416,7 +1416,7 @@ impl EscrowContract {
     fn settle_refunded_milestones(
         escrow: &mut EscrowData,
     ) -> Result<Vec<(u32, i128)>, EscrowError> {
-        let mut refunded: Vec<(u32, i128)> = Vec::new(&escrow.milestones.env());
+        let mut refunded: Vec<(u32, i128)> = Vec::new(escrow.milestones.env());
         for i in 0..escrow.milestones.len() {
             let mut m = escrow
                 .milestones

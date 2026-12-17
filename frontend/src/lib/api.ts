@@ -741,6 +741,10 @@ export interface ReceiptMilestoneApi {
   status: string;
   deadline: string | null;
   releasedAt: string | null;
+  refunded?: boolean | null;
+  refundedAmount?: string | null;
+  refundedAt?: string | null;
+  preResolutionReleasedAmount?: string | null;
 }
 
 /** One indexed event as the receipt reports it. */
@@ -776,7 +780,7 @@ export interface EscrowReceiptApi {
   };
   milestones: ReceiptMilestoneApi[];
   events: ReceiptEventApi[];
-  totals: { released: string; outstanding: string };
+  totals: { released: string; refunded?: string; reclaimed?: string; outstanding: string };
 }
 
 /** Fetch the receipt for an escrow. Throws, with the status, on a non-2xx. */

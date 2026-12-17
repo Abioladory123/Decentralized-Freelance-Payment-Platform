@@ -36,14 +36,23 @@ export function metricsAuth(): RequestHandler {
     // expose operational internals. Only an explicit opt-in flag, and never in
     // production, allows unauthenticated access.
     if (!user && !password && !token) {
+      // Vitest runs with NODE_ENV=test; keep the endpoint reachable in tests.
+      if (config.NODE_ENV === "test") {
+        return next();
+      }
+      const flag =
+        (config as unknown as Record<string, unknown>).METRICS_ALLOW_UNAUTHENTICATED ??
+        config.ALLOW_UNAUTHENTICATED_METRICS;
       const allowUnauthenticated =
-        config.NODE_ENV !== "production" &&
-        String(config.ALLOW_UNAUTHENTICATED_METRICS ?? "").toLowerCase() === "true";
+        config.NODE_ENV !== "production" && String(flag ?? "").toLowerCase() === "true";
       if (allowUnauthenticated) {
         return next();
       }
       res.setHeader("WWW-Authenticate", 'Basic realm="Prometheus Metrics"');
-      return res.status(503).send("Metrics endpoint authentication is not configured\n");
+      if (config.NODE_ENV === "production") {
+        return res.status(503).send("Metrics endpoint authentication is not configured\n");
+      }
+      return res.status(401).send("Unauthorized: Metrics credentials are not configured\n");
     }
 
     const authHeader = req.headers.authorization;

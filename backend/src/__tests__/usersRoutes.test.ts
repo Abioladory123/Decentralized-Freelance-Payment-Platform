@@ -21,7 +21,7 @@ const h = vi.hoisted(() => ({
   message: { findMany: vi.fn() },
   savedJob: { deleteMany: vi.fn() },
   notification: { deleteMany: vi.fn() },
-  userSession: { deleteMany: vi.fn() },
+  userSession: { deleteMany: vi.fn(), updateMany: vi.fn() },
   milestone: { deleteMany: vi.fn() },
   proposal: { deleteMany: vi.fn() },
 }));
@@ -93,7 +93,7 @@ beforeEach(() => {
     ({ where, select }: { where: { stellarAddress: string }; select?: { sessions?: unknown } }) =>
       Promise.resolve(
         select?.sessions
-          ? { id: `auth_${where.stellarAddress}`, sessions: [] }
+          ? { id: `auth_${where.stellarAddress}`, sessions: [{ tokenVersion: 0 }] }
           : { id: `user_${where.stellarAddress}`, stellarAddress: where.stellarAddress },
       ),
   );
@@ -107,6 +107,8 @@ beforeEach(() => {
   h.notification.deleteMany.mockResolvedValue({ count: 0 });
   h.userSession.deleteMany.mockReset();
   h.userSession.deleteMany.mockResolvedValue({ count: 0 });
+  h.userSession.updateMany.mockReset();
+  h.userSession.updateMany.mockResolvedValue({ count: 1 });
   h.milestone.deleteMany.mockReset();
   h.milestone.deleteMany.mockResolvedValue({ count: 0 });
   h.proposal.deleteMany.mockReset();
@@ -343,7 +345,7 @@ describe("GET /api/users/me/export (Issue #310)", () => {
 
     h.user.findUnique.mockImplementation(({ where, select, include }: any) => {
       if (select?.sessions) {
-        return Promise.resolve({ id: `auth_${where.stellarAddress}`, sessions: [] });
+        return Promise.resolve({ id: `auth_${where.stellarAddress}`, sessions: [{ tokenVersion: 0 }] });
       }
       if (include) {
         return Promise.resolve({
@@ -428,7 +430,7 @@ describe("DELETE /api/users/me (Issue #310)", () => {
 
     h.user.findUnique.mockImplementation(({ where, select }: any) => {
       if (select?.sessions) {
-        return Promise.resolve({ id: `auth_${where.stellarAddress}`, sessions: [] });
+        return Promise.resolve({ id: `auth_${where.stellarAddress}`, sessions: [{ tokenVersion: 0 }] });
       }
       return Promise.resolve({ id: "user-123", stellarAddress: USER });
     });
@@ -466,7 +468,10 @@ describe("DELETE /api/users/me (Issue #310)", () => {
     // Assert deletion of unassociated off-chain drafts and personal data
     expect(h.savedJob.deleteMany).toHaveBeenCalledWith({ where: { userId: "user-123" } });
     expect(h.notification.deleteMany).toHaveBeenCalledWith({ where: { userId: "user-123" } });
-    expect(h.userSession.deleteMany).toHaveBeenCalledWith({ where: { userId: "user-123" } });
+    expect(h.userSession.updateMany).toHaveBeenCalledWith({
+      where: { userId: "user-123" },
+      data: { tokenVersion: { increment: 1 }, expiresAt: new Date(0) },
+    });
 
     expect(h.job.findMany).toHaveBeenCalledWith({
       where: {

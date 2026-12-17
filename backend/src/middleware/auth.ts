@@ -47,9 +47,7 @@ async function validateTokenPayload(payload: {
     select: {
       id: true,
       sessions: {
-        select: { tokenVersion: true },
-        orderBy: { tokenVersion: "desc" },
-        take: 1,
+        select: { tokenVersion: true, expiresAt: true },
       },
     },
   });
@@ -58,14 +56,23 @@ async function validateTokenPayload(payload: {
     throw new AppError(401, "User not found");
   }
 
-  // Never authorize when the user exists but has no session rows
-  // (e.g. after DELETE /api/users/me removed all sessions).
-  if (user.sessions.length === 0) {
+  const now = Date.now();
+  const activeSessions = (user.sessions ?? []).filter(
+    (session) =>
+      !session.expiresAt || new Date(session.expiresAt).getTime() > now,
+  );
+
+  // Never authorize when the user exists but has no active session rows
+  // (e.g. after DELETE /api/users/me removed all sessions, or all expired).
+  if (activeSessions.length === 0) {
     throw new AppError(401, "Token has been revoked");
   }
 
-  const latestSession = user.sessions[0];
-  if (tokenVersion < latestSession.tokenVersion) {
+  const maxVersion = activeSessions.reduce(
+    (max, session) => Math.max(max, session.tokenVersion ?? 0),
+    -1,
+  );
+  if (tokenVersion < maxVersion) {
     throw new AppError(401, "Token has been revoked");
   }
 

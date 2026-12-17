@@ -72,8 +72,9 @@ export class RedisStore implements Store {
 
       return { totalHits: hits, resetTime };
     } catch (err) {
+      // Fail open: a rate-limit backend outage must not block all traffic.
       console.error(`[RedisStore] Error incrementing key ${key}:`, err);
-      throw err;
+      return { totalHits: 0, resetTime: new Date(now + 60_000) };
     }
   }
 

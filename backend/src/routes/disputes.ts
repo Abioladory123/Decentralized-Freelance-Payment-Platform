@@ -1050,8 +1050,8 @@ disputesRouter.post("/:id/approve", requireAuth, validate(approveSchema), async 
         ...buildApproveArgs(
           dispute.onChainId,
           arbitrator,
-          toBaseUnits(clientShare, asset.decimals),
-          toBaseUnits(freelancerShare, asset.decimals),
+          shareToBaseUnits(clientShare, asset.decimals, "clientShare"),
+          shareToBaseUnits(freelancerShare, asset.decimals, "freelancerShare"),
         ),
       ),
       { messages: DISPUTE_ERROR_MESSAGES },
@@ -1083,7 +1083,15 @@ function shareToBaseUnits(amount: number, decimals: number, label: string): bigi
   if (!Number.isFinite(amount) || amount < 0) {
     throw new AppError(400, `${label} must be a non-negative finite number`);
   }
-  const base = toBaseUnits(amount, decimals);
+  let base: bigint;
+  try {
+    base = toBaseUnits(String(amount), decimals);
+  } catch {
+    throw new AppError(
+      400,
+      `${label} has more decimal places than the asset supports (${decimals} decimal places)`,
+    );
+  }
   if (Number(fromBaseUnits(base, decimals)) !== amount) {
     throw new AppError(
       400,

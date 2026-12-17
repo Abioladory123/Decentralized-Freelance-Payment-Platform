@@ -72,7 +72,7 @@ afterAll(async () => {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  h.userFindUnique.mockResolvedValue({ id: "user-1", sessions: [] });
+  h.userFindUnique.mockResolvedValue({ id: "user-1", sessions: [{ tokenVersion: 0 }] });
 });
 
 describe("Job Verification API (issue #314)", () => {

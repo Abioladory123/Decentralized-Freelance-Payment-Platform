@@ -224,7 +224,7 @@ describe("session revocation and token version invalidation (Issue #282)", () =>
         if (select?.sessions) {
           return Promise.resolve({
             id: mockUserRecord.id,
-            sessions: mockSessions.map((s) => ({ tokenVersion: s.tokenVersion })),
+            sessions: mockSessions.map((s) => ({ tokenVersion: s.tokenVersion, expiresAt: s.expiresAt })),
           });
         }
         if (select?.id && Object.keys(select).length === 1) {
@@ -344,9 +344,9 @@ describe("session revocation and token version invalidation (Issue #282)", () =>
     expect(body.error?.message).toContain("User not found");
   });
 
-  it("rejects the logged-out token permanently even after a subsequent login issues a new v0 token", async () => {
-    // Simulate logout-then-login: an old revoked row (v1) and a new row (v0)
-    // exist simultaneously. Row order must not matter.
+  it("rejects the logged-out token permanently even when an older session row exists", async () => {
+    // Simulate logout-then-login: an old revoked row (v1) and a newer row
+    // coexist. Row order must not matter.
     const oldToken = await createToken(ADDRESS, 0);
     mockSessions = [
       {
@@ -358,7 +358,7 @@ describe("session revocation and token version invalidation (Issue #282)", () =>
       {
         id: "session-new",
         userId: "user-123",
-        tokenVersion: 0,
+        tokenVersion: 2,
         expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
       },
     ];
@@ -368,8 +368,8 @@ describe("session revocation and token version invalidation (Issue #282)", () =>
     });
     expect(oldRes.status).toBe(401);
 
-    // Newly issued token (v0) must be accepted regardless of row ordering.
-    const newToken = await createToken(ADDRESS, 0);
+    // Newly issued token (v2) must be accepted regardless of row ordering.
+    const newToken = await createToken(ADDRESS, 2);
     const newRes = await fetch(`${baseUrl}/api/users/me`, {
       headers: { Authorization: `Bearer ${newToken}` },
     });
@@ -454,12 +454,13 @@ describe("session revocation and token version invalidation (Issue #282)", () =>
   });
 
   it("optionalAuth rejects revoked tokens and accepts valid ones identically to verifyAuthToken", async () => {
-    const { optionalAuth, verifyAuthToken } = await import("../middleware/auth");
+    const { optionalAuth, requireAuth } = await import("../middleware/auth");
 
-    const buildApp = (middleware: typeof verifyAuthToken) => {
+    const buildApp = (middleware: import("express").RequestHandler) => {
       const app = express();
-      app.get("/probe", middleware, (req, res) => {
-        res.json({ user: req.user ?? null });
+      app.get("/probe", middleware, (_req, res) => {
+        const stellarAddress = res.locals.stellarAddress;
+        res.json({ user: stellarAddress ? { stellarAddress } : null });
       });
       return app;
     };
@@ -473,7 +474,7 @@ describe("session revocation and token version invalidation (Issue #282)", () =>
       return { srv, url: `http://127.0.0.1:${addr.port}` };
     };
 
-    const strict = await listen(buildApp(verifyAuthToken));
+    const strict = await listen(buildApp(requireAuth));
     const optional = await listen(buildApp(optionalAuth));
 
     try {
