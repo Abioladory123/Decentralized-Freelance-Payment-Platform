@@ -15,6 +15,8 @@ with a configurable timelock escape hatch if they never do.
 
 ```
 1. Either party calls  escrow.open_dispute(escrow_id, initiator)
+     → checks the initiator's active-dispute limit and, if configured,
+       transfers the refundable dispute bond into escrow
      → escrow status: Active → Disputed
      → records a dispute deadline (now + configured timeout; default 7 days)
 
@@ -36,7 +38,12 @@ with a configurable timelock escape hatch if they never do.
 
 5. The client calls   escrow.reclaim_after_dispute_timeout(escrow_id)
      → only after the dispute deadline, only while Disputed
-     → refunds the unreleased funds; escrow status: Disputed → Refunded
+     → refunds the unreleased funds and returns the refundable dispute bond
+     → escrow status: Disputed → Refunded
+
+   If the panel finds the dispute frivolous, the admin can call
+   escrow.forfeit_dispute_bond(escrow_id, recipient) while the escrow is
+   Disputed: the bond is paid to `recipient` instead of being returned.
 ```
 
 ### On-chain dispute status
@@ -82,6 +89,21 @@ negative share, paused) does not change the status.
   fires after the deadline, only from `Disputed`, and moves the escrow to
   `Refunded`. A late ruling then fails `escrow.resolve`'s status check, so funds
   cannot be paid out twice.
+- **Panel reads fail closed.** Clients and the backend read `arbitrators()`,
+  `threshold()`, and `panel_version()` directly from the dispute contract. A
+  failed or malformed RPC response is surfaced as an error (HTTP `502` on
+  backend routes), never replaced with a fabricated empty panel, threshold of
+  `1`, or panel version `0`. The UI only renders vote/resolve actions after all
+  three reads succeed, and distinguishes a genuinely empty panel from a failed
+  read.
+- **Votes are auditable and panel-versioned.** The `Approved` event carries
+  `escrow_id`, `arbitrator`, `panel_version`, and the approved shares. The
+  indexer upserts each vote into `DisputeApproval`, uniquely keyed by
+  `(disputeId, panelVersion, arbitrator)`, together with event id, ledger,
+  transaction hash, and timestamp, so replaying or duplicating an event is
+  idempotent. `GET /api/disputes/:id/approvals` returns the persisted votes and
+  live panel configuration; votes from an older panel version are flagged
+  invalid after a rotation and are ignored by the UI's approval count.
 
 ## Off-chain record
 
@@ -235,7 +257,7 @@ The `clientShare`/`freelancerShare` of a `REFUNDED` dispute are **not** a
 settlement split: a refund sends the entire remaining balance to the client, and
 the indexer does not invent a share split it was never told.
 
-## Evidence (issue #78)
+## Evidence (issue #78, hardened in #517)
 
 A dispute's `reason` is a short string written when it is raised. Before the
 panel rules, each party can also attach **evidence**: a free-text note, a file,
@@ -243,11 +265,15 @@ or both. Evidence is off-chain and never touches the contracts — arbitration
 still keys on the on-chain dispute id and the approved split.
 
 - **Who may write.** Only the job's client and freelancer, and only while the
-dispute is `RAISED`. `PENDING` is an intent that never reached the chain;
-`UNDER_REVIEW` means arbitration has started, and `RESOLVED`/`REFUNDED` are
-closed. Those states return `409` (or `404` for a `PENDING` dispute, which is
-not visible at all).
-- **Who may read.** The two parties and addresses in `ARBITRATOR_ADDRESSES`.
+  dispute is `RAISED`. `PENDING` is an intent that never reached the chain;
+  `UNDER_REVIEW` means arbitration has started, and `RESOLVED`/`REFUNDED` are
+  closed. Those states return `409` (or `404` for a `PENDING` dispute, which is
+  not visible at all).
+- **Immutability.** Evidence cannot be edited or deleted after submission. This
+  keeps the arbitration record append-only for both parties and the panel; a
+  party who needs to correct the record submits an additional note while the
+  dispute is still `RAISED`.
+- **Who may read.** The two parties and addresses in the configured panel.
   This is tighter than the dispute row itself (`GET /api/disputes/:id` is
   public): attachments can be private work product. An empty panel grants
   nobody, the same fail-closed rule as resolution.
@@ -321,6 +347,9 @@ member calls `dispute.approve` with the **same** shares before anyone calls
 - There is no slashing or bonding for arbitrators who approve a bad split.
 - The timelock is measured from `open_dispute` and is not extendable; a panel
   that needs more time must rule before the deadline or the client can reclaim.
+- Dispute bonds and active-dispute limits raise the cost of spam but are not a
+  slashing mechanism for arbitrators; the admin decides forfeiture and its
+  recipient manually.
 
 The initial timeout defaults to seven days and is stored in escrow instance
 storage. `escrow.dispute_timeout_seconds()` reads the current value;

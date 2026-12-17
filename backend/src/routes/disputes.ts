@@ -41,6 +41,7 @@
  */
 
 import { Router } from "express";
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import { Contract } from "@stellar/stellar-sdk";
 import type { Dispute, Job, User } from "@prisma/client";
@@ -74,6 +75,7 @@ import {
 import { buildTx } from "../lib/soroban";
 import { isListed } from "../lib/access";
 import { getArbitratorPanel } from "../lib/arbitratorPanel";
+import { fetchDisputeConsensusConfig, fetchDisputeEconomics } from "../lib/disputeConfig";
 import { requireAuth } from "../middleware/auth";
 import { idempotency } from "../middleware/idempotency";
 import { validate } from "../middleware/validate";
@@ -141,6 +143,110 @@ function isUnsafeFileName(fileName: string): boolean {
   }
   return false;
 }
+
+interface InlineDataUrl {
+  buffer: Buffer;
+  contentType: string;
+}
+
+function parseInlineDataUrl(value: string): InlineDataUrl | null {
+  if (!value.startsWith("data:")) return null;
+  const comma = value.indexOf(",");
+  if (comma < 0) return null;
+  const meta = value.slice(5, comma);
+  const payload = value.slice(comma + 1);
+  const parts = meta.split(";");
+  const contentType = parts[0] || "application/octet-stream";
+  const base64 = parts.includes("base64");
+  try {
+    const buffer = base64
+      ? Buffer.from(payload, "base64")
+      : Buffer.from(decodeURIComponent(payload), "utf8");
+    return { buffer, contentType };
+  } catch {
+    return null;
+  }
+}
+
+/** Effective stored size and content checksum for a submission. */
+function describeFile(fileUrl: string | undefined, fileSize: number | undefined) {
+  if (!fileUrl) return { bytes: 0, checksum: null, inline: false };
+  const inline = parseInlineDataUrl(fileUrl);
+  if (inline) {
+    return {
+      bytes: inline.buffer.length,
+      checksum: createHash("sha256").update(inline.buffer).digest("hex"),
+      inline: true,
+    };
+  }
+  return { bytes: fileSize ?? 0, checksum: null, inline: false };
+}
+
+/** Public metadata for an evidence row: inline data is fetched on demand. */
+function evidenceMetadata(row: {
+  id: string;
+  disputeId: string;
+  note: string | null;
+  fileName: string | null;
+  fileUrl: string | null;
+  fileSize: number | null;
+  fileType: string | null;
+  checksum?: string | null;
+  createdAt: Date | string;
+  author?: { stellarAddress: string; displayName: string | null } | null;
+}) {
+  const inline = typeof row.fileUrl === "string" && row.fileUrl.startsWith("data:");
+  return {
+    id: row.id,
+    disputeId: row.disputeId,
+    note: row.note,
+    fileName: row.fileName,
+    // Never inline the payload in listings; clients fetch it via contentUrl.
+    fileUrl: inline ? null : row.fileUrl,
+    fileSize: row.fileSize,
+    fileType: row.fileType,
+    checksum: row.checksum ?? null,
+    hasInlineContent: inline,
+    contentUrl: inline
+      ? `/api/disputes/${encodeURIComponent(row.disputeId)}/evidence/${encodeURIComponent(row.id)}/content`
+      : null,
+    createdAt: row.createdAt,
+    author: row.author,
+  };
+}
+
+function encodeEvidenceCursor(row: { id: string; createdAt: Date | string }): string {
+  return Buffer.from(
+    JSON.stringify({ id: row.id, createdAt: new Date(row.createdAt).toISOString() }),
+  ).toString("base64url");
+}
+
+function decodeEvidenceCursor(cursor: string): { id: string; createdAt: Date } {
+  try {
+    const parsed = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8")) as {
+      id?: unknown;
+      createdAt?: unknown;
+    };
+    if (typeof parsed.id !== "string" || typeof parsed.createdAt !== "string") {
+      throw new Error("bad cursor");
+    }
+    const createdAt = new Date(parsed.createdAt);
+    if (Number.isNaN(createdAt.getTime())) throw new Error("bad cursor date");
+    return { id: parsed.id, createdAt };
+  } catch {
+    throw new AppError(400, "Invalid evidence cursor", "INVALID_CURSOR");
+  }
+}
+
+const evidenceListQuerySchema = z.object({
+  limit: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .max(EVIDENCE_MAX_PAGE_SIZE)
+    .default(EVIDENCE_DEFAULT_PAGE_SIZE),
+  cursor: z.string().min(1).optional(),
+});
 
 /**
  * One evidence submission: a note, a file attachment, or both.
@@ -425,6 +531,62 @@ disputesRouter.get("/:id", async (req, res, next) => {
   }
 });
 
+// GET /api/disputes/:id/approvals — persisted panel votes + active consensus (#519).
+//
+// Public on-chain-derived audit data: every approval carries the panel version
+// it was cast under, its split, transaction hash and ledger. `panelVersion`,
+// `threshold` and `panel` are read live from the dispute contract; a failed read
+// is a 502, never a default threshold/panel.
+disputesRouter.get("/:id/approvals", async (req, res, next) => {
+  try {
+    const dispute = await prisma.dispute.findFirst({
+      where: { id: req.params.id, onChainId: { not: null } },
+      select: { id: true, onChainId: true },
+    });
+    if (!dispute || dispute.onChainId === null) {
+      throw new AppError(404, "Dispute not found");
+    }
+
+    let consensus;
+    try {
+      consensus = await fetchDisputeConsensusConfig();
+    } catch {
+      throw new AppError(
+        502,
+        "Could not read arbitration configuration from the dispute contract",
+        "PANEL_READ_FAILED",
+      );
+    }
+
+    const approvals = await prisma.disputeApproval.findMany({
+      where: { disputeId: dispute.id },
+      orderBy: [{ panelVersion: "desc" }, { approvedAt: "asc" }],
+    });
+
+    res.json({
+      disputeId: dispute.id,
+      onChainId: dispute.onChainId.toString(),
+      panelVersion: consensus.panelVersion,
+      threshold: consensus.threshold,
+      panel: consensus.panel,
+      approvals: approvals.map((a) => ({
+        id: a.id,
+        panelVersion: a.panelVersion,
+        arbitrator: a.arbitrator,
+        clientShare: a.clientShare.toString(),
+        freelancerShare: a.freelancerShare.toString(),
+        txHash: a.txHash,
+        ledger: Number(a.ledger),
+        eventId: a.eventId,
+        approvedAt: a.approvedAt,
+        validForActivePanel: a.panelVersion === consensus.panelVersion,
+      })),
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
 // POST /api/disputes/:id/evidence — a party adds a note and/or attachment (#78).
 //
 // Only while the dispute is RAISED: PENDING is not a dispute yet, and once the
@@ -476,19 +638,24 @@ disputesRouter.post(
         include: { author: evidenceAuthor },
       });
 
-      res.status(201).json(evidence);
+      res.status(201).json({
+        evidence: evidenceMetadata(created.evidence),
+        usage: created.usage,
+        limits: EVIDENCE_LIMITS,
+      });
     } catch (err) {
       next(err);
     }
   },
 );
 
-// GET /api/disputes/:id/evidence — what the panel reads before ruling (#78).
+// GET /api/disputes/:id/evidence — paginated, bounded metadata (#517).
 //
 // Restricted to the two parties and the configured arbitrators: attachments can
 // be private work product, so this endpoint does not inherit the public read of
-// the dispute row itself. A panel allowlist that is empty grants nobody access
-// (the same fail-closed rule as `/:id/resolve`).
+// the dispute row itself. Inline data-URL payloads are stripped from the list
+// (only metadata/checksum are returned); content is served one item at a time
+// by /:id/evidence/:evidenceId/content.
 disputesRouter.get("/:id/evidence", requireAuth, async (req, res, next) => {
   try {
     const addr = res.locals.stellarAddress;
@@ -505,16 +672,95 @@ disputesRouter.get("/:id/evidence", requireAuth, async (req, res, next) => {
     // dispute has no evidence to show.
     if (!dispute.onChainId) throw new AppError(404, "Dispute not found");
 
-    const evidence = await prisma.disputeEvidence.findMany({
+    const query = evidenceListQuerySchema.safeParse(req.query);
+    if (!query.success) {
+      throw new AppError(
+        400,
+        `Invalid evidence query: ${query.error.issues[0]?.message ?? "bad parameters"}`,
+        "VALIDATION_ERROR",
+      );
+    }
+    const { limit, cursor } = query.data;
+    const cursorData = cursor ? decodeEvidenceCursor(cursor) : null;
+
+    const rows = await prisma.disputeEvidence.findMany({
       where: { disputeId: dispute.id },
       include: { author: evidenceAuthor },
-      orderBy: { createdAt: "asc" },
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+      take: limit + 1,
+      ...(cursorData
+        ? {
+            cursor: { id: cursorData.id },
+            skip: 1,
+          }
+        : {}),
     });
-    res.json(evidence);
+    const hasMore = rows.length > limit;
+    const page = hasMore ? rows.slice(0, limit) : rows;
+
+    const [itemCount, aggregate] = await Promise.all([
+      prisma.disputeEvidence.count({ where: { disputeId: dispute.id } }),
+      prisma.disputeEvidence.aggregate({
+        where: { disputeId: dispute.id },
+        _sum: { fileSize: true },
+      }),
+    ]);
+
+    res.json({
+      evidence: page.map(evidenceMetadata),
+      pageInfo: {
+        limit,
+        hasMore,
+        nextCursor:
+          hasMore && page.length > 0 ? encodeEvidenceCursor(page[page.length - 1]) : null,
+      },
+      limits: EVIDENCE_LIMITS,
+      usage: {
+        items: itemCount,
+        totalBytes: aggregate._sum.fileSize ?? 0,
+      },
+    });
   } catch (err) {
     next(err);
   }
 });
+
+// GET /api/disputes/:id/evidence/:evidenceId/content — fetch one attachment's
+// bytes on demand (#517). Only inline data URLs are served here; external links
+// remain direct URLs in the listing metadata.
+disputesRouter.get(
+  "/:id/evidence/:evidenceId/content",
+  requireAuth,
+  async (req, res, next) => {
+    try {
+      const addr = res.locals.stellarAddress;
+      const dispute = await loadDispute(req.params.id);
+
+      const isParty =
+        dispute.job.client.stellarAddress === addr ||
+        dispute.job.freelancer?.stellarAddress === addr;
+      if (!isParty && !(await isArbitrator(addr))) {
+        throw new AppError(403, "Only the parties or an arbitrator can view this evidence");
+      }
+      if (!dispute.onChainId) throw new AppError(404, "Dispute not found");
+
+      const row = await prisma.disputeEvidence.findFirst({
+        where: { id: req.params.evidenceId, disputeId: dispute.id },
+        select: { id: true, fileUrl: true, fileType: true, fileName: true },
+      });
+      if (!row) throw new AppError(404, "Evidence not found");
+      const inline = row.fileUrl ? parseInlineDataUrl(row.fileUrl) : null;
+      if (!inline) throw new AppError(404, "Evidence has no inline content");
+
+      res.setHeader("Content-Type", row.fileType || inline.contentType || "application/octet-stream");
+      res.setHeader("Content-Length", String(inline.buffer.length));
+      res.setHeader("Cache-Control", "private, max-age=3600");
+      res.send(inline.buffer);
+    } catch (err) {
+      next(err);
+    }
+  },
+);
 
 // POST /api/disputes/:id/raise
 //

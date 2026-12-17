@@ -19,6 +19,7 @@ const h = vi.hoisted(() => ({
     getDisputeDeadline: vi.fn(),
     getArbitrators: vi.fn(async () => ["GARB1", "GARB2", "GARB3"]),
     getDisputeThreshold: vi.fn(async () => 2),
+    getPanelVersion: vi.fn(async () => 1),
     getDisputeRecord: vi.fn(async (): Promise<DisputeContractData | null> => null),
     approveDisputeSplit: vi.fn(),
     isPending: vi.fn(() => false),
@@ -54,9 +55,29 @@ const h = vi.hoisted(() => ({
   fetchMessages: vi.fn(async () => [] as unknown[]),
   sendMessage: vi.fn(),
   markMessagesRead: vi.fn(async () => 0),
-  // Dispute evidence (#78).
-  fetchDisputeEvidence: vi.fn(async () => [] as unknown[]),
+  // Dispute evidence (#78, #517).
+  fetchDisputeEvidence: vi.fn(async () => ({
+    evidence: [] as unknown[],
+    pageInfo: { limit: 20, hasMore: false, nextCursor: null },
+    limits: { maxItems: 30, maxBytesPerItem: 2 * 1024 * 1024, maxTotalBytes: 20 * 1024 * 1024 },
+    usage: { items: 0, totalBytes: 0 },
+  })),
+  fetchDisputeEvidenceContent: vi.fn(),
   addDisputeEvidence: vi.fn(),
+  // Dispute approvals and anti-griefing economics (#519, #520).
+  fetchDisputeApprovals: vi.fn(async () => ({
+    disputeId: "dispute-1",
+    onChainId: "1",
+    panelVersion: 1,
+    threshold: 2,
+    panel: ["GARB1", "GARB2"],
+    approvals: [] as unknown[],
+  })),
+  fetchDisputeEconomics: vi.fn(async () => ({
+    bondAmount: "0",
+    maxActiveDisputesPerAddress: 5,
+    asset: "base units of the job escrow token",
+  })),
 }));
 
 vi.mock("react-router-dom", () => ({
@@ -92,7 +113,10 @@ vi.mock("../lib/api", () => ({
   sendMessage: h.sendMessage,
   markMessagesRead: h.markMessagesRead,
   fetchDisputeEvidence: h.fetchDisputeEvidence,
+  fetchDisputeEvidenceContent: h.fetchDisputeEvidenceContent,
   addDisputeEvidence: h.addDisputeEvidence,
+  fetchDisputeApprovals: h.fetchDisputeApprovals,
+  fetchDisputeEconomics: h.fetchDisputeEconomics,
 }));
 
 import { ContractReadError } from "../lib/errors";
@@ -163,6 +187,8 @@ beforeEach(() => {
   h.escrow.getArbitrators.mockResolvedValue(["GARB1", "GARB2", "GARB3"]);
   h.escrow.getDisputeThreshold.mockReset();
   h.escrow.getDisputeThreshold.mockResolvedValue(2);
+  h.escrow.getPanelVersion.mockReset();
+  h.escrow.getPanelVersion.mockResolvedValue(1);
   h.escrow.getDisputeRecord.mockReset();
   h.escrow.getDisputeRecord.mockResolvedValue(null);
   h.escrow.approveDisputeSplit.mockReset();
@@ -212,8 +238,29 @@ beforeEach(() => {
   });
   localStorage.clear();
   h.fetchDisputeEvidence.mockReset();
-  h.fetchDisputeEvidence.mockResolvedValue([]);
+  h.fetchDisputeEvidence.mockResolvedValue({
+    evidence: [],
+    pageInfo: { limit: 20, hasMore: false, nextCursor: null },
+    limits: { maxItems: 30, maxBytesPerItem: 2 * 1024 * 1024, maxTotalBytes: 20 * 1024 * 1024 },
+    usage: { items: 0, totalBytes: 0 },
+  });
+  h.fetchDisputeEvidenceContent.mockReset();
   h.addDisputeEvidence.mockReset();
+  h.fetchDisputeApprovals.mockReset();
+  h.fetchDisputeApprovals.mockResolvedValue({
+    disputeId: "dispute-1",
+    onChainId: "1",
+    panelVersion: 1,
+    threshold: 2,
+    panel: ["GARB1", "GARB2"],
+    approvals: [],
+  });
+  h.fetchDisputeEconomics.mockReset();
+  h.fetchDisputeEconomics.mockResolvedValue({
+    bondAmount: "0",
+    maxActiveDisputesPerAddress: 5,
+    asset: "base units of the job escrow token",
+  });
 });
 
 afterEach(() => {
@@ -1052,12 +1099,35 @@ describe("JobDetail partial milestone release (Issue #256)", () => {
         id: "job-1",
         disputes: [{ id: "dispute-1", onChainId: "1", status: "RESOLVED" }],
       });
+      h.fetchDisputeApprovals.mockResolvedValue({
+        disputeId: "dispute-1",
+        onChainId: "1",
+        panelVersion: 1,
+        threshold: 1,
+        panel: ["GARB11111111111111111111111111111111111111111111111111111111"],
+        approvals: [
+          {
+            id: "appr-1",
+            panelVersion: 1,
+            arbitrator: "GARB11111111111111111111111111111111111111111111111111111111",
+            clientShare: "50",
+            freelancerShare: "50",
+            txHash: "TXHASH",
+            ledger: 42,
+            eventId: "evt-1",
+            approvedAt: "2026-01-02T00:00:00.000Z",
+            validForActivePanel: true,
+          },
+        ],
+      });
 
       render(<JobDetail />);
 
       expect(
-        await screen.findByText(/Resolution threshold reached \(1 of 1 approvals\)\. Dispute resolution confirmed\./),
+        await screen.findByText(/Dispute resolution confirmed on-chain with 1 recorded approval for the active panel\./),
       ).toBeTruthy();
+      expect(await screen.findByText("Recorded Approvals")).toBeTruthy();
+      expect(screen.getByText("Active panel")).toBeTruthy();
     });
 
     it("allows a logged-in panel arbitrator to view split proposal and cast vote", async () => {
@@ -1096,7 +1166,6 @@ describe("JobDetail partial milestone release (Issue #256)", () => {
       });
     });
   });
-});
 
 
 const ARBITRATOR = "GARB1";
