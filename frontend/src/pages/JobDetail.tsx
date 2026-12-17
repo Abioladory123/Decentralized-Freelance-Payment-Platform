@@ -873,8 +873,12 @@ export default function JobDetail() {
       }
       const token = await authenticate(publicKey, signMessage);
       let offChainDisputeId = record.offChainDisputeId;
+      const txHash = record.raiseTxHash || undefined;
       if (!offChainDisputeId) {
-        const { dispute } = await createDispute({ jobId: jobIdToUse, reason: text }, token);
+        const { dispute } = await createDispute(
+          { jobId: jobIdToUse, reason: text, ...(txHash ? { txHash } : {}) },
+          token,
+        );
         offChainDisputeId = dispute.id;
         record = persistPendingDispute({
           ...record,
@@ -887,7 +891,7 @@ export default function JobDetail() {
         throw new Error("Missing on-chain dispute id");
       }
       const onChainId = BigInt(record.onChainDisputeId);
-      await linkDisputeId(offChainDisputeId, onChainId, token);
+      await linkDisputeId(offChainDisputeId, onChainId, token, txHash);
 
       setOffChainJob((prev) => {
         if (!prev) return prev;

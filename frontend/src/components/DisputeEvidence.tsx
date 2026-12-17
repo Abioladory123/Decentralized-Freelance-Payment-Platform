@@ -30,8 +30,11 @@ import {
 } from "../lib/api";
 import { shortAddress } from "../lib/address";
 import {
+  DISPUTE_EVIDENCE_ACCEPT,
   MAX_DISPUTE_EVIDENCE_BYTES,
+  assessEvidenceAttachment,
   readFileAsDataUrl,
+  validateEvidenceFile,
 } from "../lib/disputeEvidence";
 import { formatDate } from "../lib/time";
 
@@ -84,6 +87,13 @@ export default function DisputeEvidence({
       setFile(null);
       return;
     }
+    const checked = validateEvidenceFile(selected);
+    if (!checked.ok) {
+      setFile(null);
+      if (fileInput.current) fileInput.current.value = "";
+      setFileError(checked.message);
+      return;
+    }
     if (selected.size > MAX_DISPUTE_EVIDENCE_BYTES) {
       setFile(null);
       if (fileInput.current) fileInput.current.value = "";
@@ -113,13 +123,17 @@ export default function DisputeEvidence({
       const input: AddDisputeEvidenceInput = {};
       if (text) input.note = text;
       if (file) {
+        const checked = validateEvidenceFile(file);
+        if (!checked.ok) {
+          throw new Error(checked.message);
+        }
         if (file.size > MAX_DISPUTE_EVIDENCE_BYTES) {
           throw new Error("Attachments must be 2 MB or smaller.");
         }
         input.fileName = file.name;
-        input.fileUrl = await readFileAsDataUrl(file);
+        input.fileUrl = await readFileAsDataUrl(file, checked.fileType);
         input.fileSize = file.size;
-        if (file.type) input.fileType = file.type;
+        input.fileType = checked.fileType;
       }
 
       const created = await addDisputeEvidence(disputeId, input, token);
@@ -178,19 +192,44 @@ export default function DisputeEvidence({
                     · <time dateTime={entry.createdAt}>{formatDate(entry.createdAt)}</time>
                   </p>
                   {entry.note && <p>{entry.note}</p>}
-                  {entry.fileName && entry.fileUrl && (
-                    <p>
-                      <a
-                        href={entry.fileUrl}
-                        download={entry.fileName}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                      >
-                        {entry.fileName}
-                      </a>
-                      {entry.fileSize ? ` (${Math.ceil(entry.fileSize / 1024)} KB)` : ""}
-                    </p>
-                  )}
+                  {entry.fileName && entry.fileUrl && (() => {
+                    const attachment = assessEvidenceAttachment(entry);
+                    const sizeNote = entry.fileSize
+                      ? ` (${Math.ceil(entry.fileSize / 1024)} KB)`
+                      : "";
+                    if (attachment.kind === "unsafe") {
+                      return (
+                        <p>
+                          <span title={attachment.reason}>
+                            {entry.fileName} (attachment unavailable: {attachment.reason})
+                          </span>
+                          {sizeNote}
+                        </p>
+                      );
+                    }
+                    if (attachment.kind === "inline") {
+                      return (
+                        <p>
+                          <a href={attachment.href} download={attachment.download}>
+                            {entry.fileName}
+                          </a>
+                          {sizeNote}
+                        </p>
+                      );
+                    }
+                    return (
+                      <p>
+                        <a
+                          href={attachment.href}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                        >
+                          {entry.fileName}
+                        </a>
+                        {sizeNote}
+                      </p>
+                    );
+                  })()}
                 </li>
               ))}
             </ul>
@@ -215,11 +254,12 @@ export default function DisputeEvidence({
               </p>
               <p>
                 <label htmlFor="dispute-evidence-file">
-                  Attachment (optional, max 2 MB)
+                  Attachment (optional, max 2 MB; PDF, PNG, JPEG, WebP, or text)
                   <input
                     id="dispute-evidence-file"
                     ref={fileInput}
                     type="file"
+                    accept={DISPUTE_EVIDENCE_ACCEPT}
                     onChange={(e) => handleFileChange(e.target.files?.[0] ?? null)}
                   />
                 </label>

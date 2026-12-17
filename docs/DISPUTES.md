@@ -130,11 +130,49 @@ properties of that mirror are deliberate:
   upsert on it. A job can therefore be `DISPUTED` with a `Dispute` row whose
   `onChainId` is still `null`, and that is the intended state between the two
   transactions: the reason is recorded, the id is not yet known.
+- **Linking an id proves ownership (#514).** `/:id/sync` and `/reconcile` do not
+  trust a caller-supplied id. They read `dispute.get(id)` and
+  `dispute.dispute_for(escrow_contract, escrow_id)` from the dispute contract
+  before linking: the dispute must exist, point at this job's escrow and escrow
+  contract, have been raised by one of the job's parties, and map back to the
+  same id. The verified facts and timestamp are stored in
+  `verificationEvidence`/`onChainVerifiedAt`. Linking uses a compare-and-set on
+  `onChainId: null`, so two concurrent writers cannot attach conflicting ids and
+  only one sends the notification.
+- **No unrecoverable half-open dispute (#515).** `POST /api/disputes` is
+  idempotent per job: if the row already exists it returns it (and attaches a
+  `txHash` if supplied) without rebuilding `open_dispute` against an escrow that
+  is already `Disputed`. `POST /api/disputes/reconcile` recovers a dispute that
+  reached the chain but whose row is missing or unlinked: it resolves the id
+  through `dispute_for`, verifies ownership as above, and upserts a single row
+  keyed on the job. The frontend persists the pending open intent
+  (`pending_dispute_recovery`) across its `opened` → `raised` → `recorded`
+  stages and offers "Resume dispute setup" to finish the failed step without
+  calling `open_dispute` again; a `Disputed` job whose row has no confirmed
+  on-chain link also exposes a manual sync form.
 - **A PENDING dispute is not user-visible.** `GET /api/disputes/:id` and the
   `disputes[]` on `GET /api/jobs/:id` only return rows with `onChainId` set, so
   a transaction that was built but never signed leaves no dispute behind. The
   row (and its reason) survives for a retry, and the first writer of the id —
   `/:id/sync` or the indexer — moves it to `RAISED`.
+- **A resolution is persisted only after confirmation (#513).**
+  `POST /:id/resolve` validates panel membership, local and on-chain dispute
+  status, exact asset-decimal shares, and that `clientShare + freelancerShare`
+  equals the escrow's remaining balance (`sum(amount - released_amount)`). It
+  records a `PENDING` `DisputeResolutionAttempt` (requested split in both human
+  and base units) and builds `arbitrate`; it does **not** mutate the dispute.
+  Reusing the same pending intent is idempotent; a conflicting pending attempt
+  is refused for 15 minutes (then superseded as `FAILED`). After the arbitrator
+  submits the transaction, `POST /:id/resolve/confirm` verifies it through
+  Soroban RPC (`SUCCESS`, and an invocation of `dispute.arbitrate` on the
+  configured contract with the attempt's dispute id and base-unit shares) and
+  then atomically marks the attempt `CONFIRMED` and the dispute `RESOLVED` with
+  the shares, `resolvedTxHash`, `resolvedByAddress` and timestamps. Missing
+  transactions leave both records untouched; failed transactions mark the
+  attempt `FAILED`; mismatches mark it `REJECTED`; the same tx hash is
+  idempotent. The indexer's `resolved` handler writes the same settlement fields
+  (`resolvedTxHash`, shares from the event converted with the job asset's
+  decimals), and the `raised` handler records `raiseTxHash`.
 - **A refund is terminal and closes the dispute.** `refunded` is emitted by both
   `reclaim_expired` and `reclaim_after_dispute_timeout`. The indexer sets the job
   to `REFUNDED` and moves every still-open dispute for that escrow (`RAISED` or
@@ -167,14 +205,29 @@ POST /api/disputes/:id/raise ──────→  build dispute.raise (reason
 dispute.raise(escrow_id, escrow,                                     creates dispute #N
   raised_by, reason) ────────────────────────────────────────→      emits raised
   ← dispute id from simulation
-POST /api/disputes/:id/sync {onChainId} → set Dispute.onChainId  —
+POST /api/disputes/:id/sync {onChainId, txHash?}
+                                  →  verify dispute.get(id) and
+                                     dispute_for(escrow) → link & set
+                                     verification evidence + raiseTxHash
 
-                    …the panel then calls dispute.approve ×M, then arbitrate
+                    …the panel then calls dispute.approve ×M, then:
+POST /api/disputes/:id/resolve {split} → validate split/escrow balance,
+                                      create PENDING attempt → {xdr, attempt}
+dispute.arbitrate(...) ──────────────────────────────────────→  dispute → Resolved
+                                                                  escrow → Completed
+                                                                  emits resolved
+POST /api/disputes/:id/resolve/confirm {txHash}
+                                  →  verify tx via RPC → atomically
+                                     attempt=CONFIRMED, dispute=RESOLVED
+                                      (+ resolvedTxHash/resolvedByAddress)
 ```
 
 `POST /api/disputes/:id/resolve` refuses with `409` while `onChainId` is null,
 because `dispute.arbitrate` keys on the on-chain dispute id. That guard is the
-only reason `sync` exists.
+only reason `sync` (or `reconcile`) exists. If the `dispute.raise` transaction
+succeeded but the off-chain record failed to save, `POST /api/disputes/reconcile`
+(or the frontend's persisted retry) recovers the row from `dispute_for` instead
+of requiring the whole flow to be restarted.
 
 So `Dispute.status` has exactly two terminal values — `RESOLVED` and `REFUNDED`
 — and any query for "open disputes" should filter on `RAISED`/`UNDER_REVIEW`.
@@ -198,12 +251,29 @@ not visible at all).
   This is tighter than the dispute row itself (`GET /api/disputes/:id` is
   public): attachments can be private work product. An empty panel grants
   nobody, the same fail-closed rule as resolution.
-- **Shape.** `DisputeEvidence` rows carry `note`, `fileName`, `fileUrl`,
-  `fileSize`, `fileType` and the author. The attachment follows the milestone
-  deliverable pattern: an external `http(s)` URL or an inline `data:` URL from
-  the browser's FileReader, capped at **2 MiB** by both the request schema and
-  the form. That keeps attachments in the existing storage path; a deployment
-  with object storage can store the uploaded object's URL in `fileUrl` instead.
+- **Shape and attachment policy (#516).** `DisputeEvidence` rows carry `note`,
+  `fileName`, `fileUrl`, `fileSize`, `fileType` and the author. Attachments are
+  treated as untrusted input because the other party and the panel render them:
+  - the only allowed content types are **PDF, PNG, JPEG, WebP and plain text**,
+    capped at **2 MiB** by both the request schema and the form;
+  - inline `data:` URLs must be canonical base64 with an explicit allowlisted
+    MIME type, and the decoded bytes must match that type's magic bytes (PDF
+    `%PDF-`, PNG/JPEG/WebP signatures, or valid UTF-8 text without NULs). A
+    declared `fileType` or `fileSize` that disagrees with the attachment is
+    rejected;
+  - remote links must be `https:` URLs with no embedded credentials, the
+    default HTTPS port, and a public multi-label hostname (no localhost, IP
+    literals, private/internal suffixes or single-label names). The API never
+    fetches remote URLs, but it enforces this policy so a future fetch feature
+    cannot be pointed at an internal service;
+  - a supplied `fileUrl` with neither `fileName` nor a matching pair, unsafe
+    file names (path separators, control characters, `.`/`..`), or any
+    disallowed attachment is rejected with `400` before a row is written;
+  - the route stores the normalized MIME type (derived from the data URL when
+    the client omits `fileType`). The frontend mirrors the same checks before
+    upload and refuses to render unsafe attachments as links: inline data URLs
+    render as downloads without `target`, remote links render with
+    `noopener noreferrer`, and anything else is shown as plain unavailable text.
 - **Ordering.** Reads are oldest-first so the panel sees the exchange in the
   order it happened.
 
@@ -211,13 +281,15 @@ not visible at all).
 
 | Route | Who | What it does |
 |-------|-----|--------------|
-| `POST /api/disputes` | a party | Upserts the job's dispute row (the reason lives here) and returns the `escrow.open_dispute` XDR. Idempotent per job. |
+| `POST /api/disputes` | a party | Upserts the job's dispute row (the reason lives here) and returns the `escrow.open_dispute` XDR. Idempotent per job: an existing row is returned with `xdr: null` (and `txHash` attached when supplied). |
+| `POST /api/disputes/reconcile` | a party | Recovers a dispute that reached the chain but is missing/unlinked off-chain: resolves the id via `dispute_for` (or uses a supplied `onChainId`), verifies ownership, upserts one row and returns `{dispute, reconciled, onChainId, verifiedAt}`. |
 | `GET /api/disputes/:id` | anyone | The row, with its party addresses. |
 | `GET /api/disputes/:id/evidence` | a party or an `ARBITRATOR_ADDRESSES` member | Notes and attachments, oldest first. |
-| `POST /api/disputes/:id/evidence` | a party | Adds a note and/or attachment while the dispute is `RAISED`. |
+| `POST /api/disputes/:id/evidence` | a party | Adds a note and/or validated attachment while the dispute is `RAISED`. |
 | `POST /api/disputes/:id/raise` | a party | Returns the `dispute.raise` XDR, using the stored reason. `409` if the dispute is already on-chain. |
-| `POST /api/disputes/:id/sync` | a party | Records the on-chain dispute id returned by `raise`. |
-| `POST /api/disputes/:id/resolve` | an `ARBITRATOR_ADDRESSES` member | Returns the `dispute.arbitrate` XDR for a split. `409` until the dispute is on-chain. Shares are whole units of the **job's** asset and are converted at that asset's `decimals` (issue #35), so a non-7-decimal token is encoded correctly; an asset the registry does not know is a `400`. |
+| `POST /api/disputes/:id/sync` | a party | Verifies the on-chain dispute belongs to this escrow and was raised by a party, then records its id, status, verification evidence and optional `txHash` (compare-and-set; idempotent for the same id). |
+| `POST /api/disputes/:id/resolve` | an `ARBITRATOR_ADDRESSES` member | Validates panel membership, open status, share precision and that shares equal the escrow's remaining balance; records a `PENDING` resolution attempt and returns `{xdr, attempt}` for `dispute.arbitrate`. Does not mutate the dispute. Shares are whole units of the **job's** asset and are converted at that asset's `decimals` (issue #35), so a non-7-decimal token is encoded correctly; an asset the registry does not know is a `400`. |
+| `POST /api/disputes/:id/resolve/confirm` | an `ARBITRATOR_ADDRESSES` member | Verifies the submitted `arbitrate` transaction through Soroban RPC against the pending attempt, then atomically marks the attempt `CONFIRMED` and the dispute `RESOLVED`. Idempotent for the same `txHash`; a failed/mismatched tx leaves the dispute untouched and records why on the attempt. |
 
 Off-chain checks here are early rejections, not the security boundary: the
 escrow and dispute contracts re-check every precondition on-chain (the escrow is
