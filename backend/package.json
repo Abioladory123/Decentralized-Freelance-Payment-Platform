@@ -49,7 +49,7 @@
     "tsx": "4.23.15",
     "typescript": "5.4.5",
     "typescript-eslint": "^8.71.2",
-    "vitest": "1.6.0"
+    "vitest": "5.1.2"
   },
   "overrides": {
     "toml": "5.0.1"
