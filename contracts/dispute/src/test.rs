@@ -6,12 +6,12 @@
 #![cfg(test)]
 
 use crate::{
-    Approved, ArbitratorAdded, ArbitratorRemoved, DisputeContract, DisputeContractClient,
-    DisputeError, DisputeStatus, ThresholdUpdated,
+    Approved, ArbitratorAdded, ArbitratorRemoved, DataKey, DisputeContract, DisputeContractClient,
+    DisputeError, DisputeStatus, ThresholdUpdated, TTL_EXTEND_TO, TTL_THRESHOLD,
 };
 use escrow::{EscrowContract, EscrowContractClient, Milestone};
 use soroban_sdk::{
-    testutils::{Address as _, Events as _, Ledger},
+    testutils::{storage::Persistent as _, Address as _, Events as _, Ledger},
     token::{Client as TokenClient, StellarAssetClient},
     Address, BytesN, Env, Event as _, String, Vec,
 };
@@ -1043,6 +1043,179 @@ proptest::proptest! {
             Err(EscrowError::InvalidShares)
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// persistent entry TTL and archival behavior
+// ---------------------------------------------------------------------------
+// The test host restores/keeps expired persistent entries rather than evicting
+// them, so actual archival is simulated by removing a persistent key. TTL
+// refresh itself is tested by advancing the ledger sequence until an entry is
+// below the refresh threshold but still live (the same approach as escrow's
+// dispute-deadline TTL tests).
+
+/// TTL of `key` in the dispute contract's persistent storage.
+fn persistent_ttl(f: &Fx, key: &DataKey) -> u32 {
+    f.env
+        .as_contract(&f.dispute, || f.env.storage().persistent().get_ttl(key))
+}
+
+/// Move the ledger forward until `key`'s TTL sits below the refresh threshold,
+/// leaving it still live. Returns the reduced TTL.
+fn age_below_ttl_threshold(f: &Fx, key: &DataKey) -> u32 {
+    let ttl = persistent_ttl(f, key);
+    assert!(ttl > TTL_THRESHOLD, "entry should start with TTL headroom");
+    let seq = f.env.ledger().sequence();
+    f.env
+        .ledger()
+        .set_sequence_number(seq + (ttl - TTL_THRESHOLD) + 1);
+    let low = persistent_ttl(f, key);
+    assert!(low < TTL_THRESHOLD, "entry should now need a refresh");
+    low
+}
+
+/// Simulate an archived/missing persistent entry.
+fn remove_persistent(f: &Fx, key: &DataKey) {
+    f.env
+        .as_contract(&f.dispute, || f.env.storage().persistent().remove(key));
+}
+
+fn assert_ttl_refreshed(renewed: u32, previous: u32) {
+    assert!(
+        renewed > previous,
+        "read/write should extend the TTL, not leave it stale"
+    );
+    assert!(renewed >= TTL_THRESHOLD);
+    assert!(renewed <= TTL_EXTEND_TO);
+}
+
+#[test]
+fn raise_sets_ttl_on_dispute_and_escrow_mapping() {
+    let f = setup();
+    let (escrow_id, dispute_id) = f.raised();
+
+    let dispute_ttl = persistent_ttl(&f, &DataKey::Dispute(dispute_id));
+    assert!(dispute_ttl >= TTL_THRESHOLD);
+    assert!(dispute_ttl <= TTL_EXTEND_TO);
+
+    let mapping_ttl = persistent_ttl(&f, &DataKey::EscrowDispute(f.escrow.clone(), escrow_id));
+    assert!(mapping_ttl >= TTL_THRESHOLD);
+    assert!(mapping_ttl <= TTL_EXTEND_TO);
+}
+
+#[test]
+fn get_extends_dispute_ttl_when_read_below_threshold() {
+    let f = setup();
+    let (escrow_id, dispute_id) = f.raised();
+    let key = DataKey::Dispute(dispute_id);
+
+    let low = age_below_ttl_threshold(&f, &key);
+    let dispute = f.dispute_client().get(&dispute_id);
+    assert_eq!(dispute.escrow_id, escrow_id);
+    assert_ttl_refreshed(persistent_ttl(&f, &key), low);
+}
+
+#[test]
+fn dispute_for_extends_mapping_ttl_when_read_below_threshold() {
+    let f = setup();
+    let (escrow_id, dispute_id) = f.raised();
+    let key = DataKey::EscrowDispute(f.escrow.clone(), escrow_id);
+
+    let low = age_below_ttl_threshold(&f, &key);
+    let found = f.dispute_client().dispute_for(&f.escrow, &escrow_id);
+    assert_eq!(found, dispute_id);
+    assert_ttl_refreshed(persistent_ttl(&f, &key), low);
+}
+
+#[test]
+fn approve_sets_and_refreshes_approval_ttl() {
+    let f = setup_panel(2, 1);
+    let (_, dispute_id) = f.raised();
+    let arbitrator = f.arbitrator();
+    let key = DataKey::Approval(dispute_id, 0, arbitrator.clone());
+
+    f.dispute_client()
+        .approve(&dispute_id, &arbitrator, &400, &600);
+    let initial = persistent_ttl(&f, &key);
+    assert!(initial >= TTL_THRESHOLD);
+    assert!(initial <= TTL_EXTEND_TO);
+
+    let low = age_below_ttl_threshold(&f, &key);
+    // Re-approving is a write to the same approval key and must refresh it.
+    f.dispute_client()
+        .approve(&dispute_id, &arbitrator, &500, &500);
+    assert_ttl_refreshed(persistent_ttl(&f, &key), low);
+}
+
+#[test]
+fn arbitrate_extends_approval_ttl_before_counting_it() {
+    let f = setup();
+    let (escrow_id, dispute_id) = f.raised();
+    let arbitrator = f.arbitrator();
+    f.dispute_client()
+        .approve(&dispute_id, &arbitrator, &400, &600);
+    let key = DataKey::Approval(dispute_id, 0, arbitrator);
+
+    let low = age_below_ttl_threshold(&f, &key);
+    f.dispute_client().arbitrate(&dispute_id, &400, &600);
+    assert_eq!(
+        f.escrow_client().get(&escrow_id).status,
+        escrow::EscrowStatus::Completed
+    );
+    assert_ttl_refreshed(persistent_ttl(&f, &key), low);
+}
+
+#[test]
+fn duplicate_raise_still_blocks_mapping_below_threshold_and_lookup_refreshes_it() {
+    let f = setup();
+    let (escrow_id, dispute_id) = f.raised();
+    let key = DataKey::EscrowDispute(f.escrow.clone(), escrow_id);
+    let low = age_below_ttl_threshold(&f, &key);
+
+    // The guard still sees the live entry below the refresh threshold. The
+    // failed call rolls back, so its TTL is unchanged.
+    let res = f
+        .dispute_client()
+        .try_raise(&escrow_id, &f.escrow, &f.client, &f.reason());
+    assert!(matches!(res, Err(Ok(DisputeError::AlreadyRaised))));
+    assert_eq!(persistent_ttl(&f, &key), low);
+
+    // A successful lookup refreshes the mapping.
+    assert_eq!(
+        f.dispute_client().dispute_for(&f.escrow, &escrow_id),
+        dispute_id
+    );
+    assert_ttl_refreshed(persistent_ttl(&f, &key), low);
+}
+
+#[test]
+fn archived_entries_return_errors_without_panicking() {
+    let f = setup_panel(2, 1);
+    let (escrow_id, dispute_id) = f.raised();
+    let arbitrator = f.arbitrator();
+    f.dispute_client()
+        .approve(&dispute_id, &arbitrator, &400, &600);
+
+    // Missing mapping: lookup returns NotFound, not a trap.
+    remove_persistent(&f, &DataKey::EscrowDispute(f.escrow.clone(), escrow_id));
+    let res = f.dispute_client().try_dispute_for(&f.escrow, &escrow_id);
+    assert!(matches!(res, Err(Ok(DisputeError::NotFound))));
+
+    // Missing approval: arbitrate sees no vote instead of panicking.
+    remove_persistent(&f, &DataKey::Approval(dispute_id, 0, arbitrator.clone()));
+    let res = f.dispute_client().try_arbitrate(&dispute_id, &400, &600);
+    assert!(matches!(res, Err(Ok(DisputeError::InsufficientApprovals))));
+
+    // Missing dispute data: all paths that load it return NotFound.
+    remove_persistent(&f, &DataKey::Dispute(dispute_id));
+    let res = f.dispute_client().try_get(&dispute_id);
+    assert!(matches!(res, Err(Ok(DisputeError::NotFound))));
+    let res = f.dispute_client().try_arbitrate(&dispute_id, &400, &600);
+    assert!(matches!(res, Err(Ok(DisputeError::NotFound))));
+    let res = f
+        .dispute_client()
+        .try_approve(&dispute_id, &arbitrator, &400, &600);
+    assert!(matches!(res, Err(Ok(DisputeError::NotFound))));
 }
 
 #[test]

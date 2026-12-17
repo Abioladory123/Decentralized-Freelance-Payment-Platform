@@ -317,7 +317,11 @@ impl ReputationContract {
         // already read above to verify completion, so this costs no extra
         // cross-contract call and keeps `get_aggregate` a single storage read.
         let counted_key = DataKey::RatingCounted(ratee.clone(), rater.clone(), escrow_id);
-        if !env.storage().persistent().has(&counted_key) {
+        if env.storage().persistent().has(&counted_key) {
+            env.storage()
+                .persistent()
+                .extend_ttl(&counted_key, TTL_THRESHOLD, TTL_EXTEND_TO);
+        } else {
             let weight = Self::normalized_weight(&env, &escrow.token, escrow.total_amount)?;
             if weight > 0 {
                 env.storage().persistent().set(&counted_key, &escrow_id);
@@ -381,11 +385,22 @@ impl ReputationContract {
     }
 
     /// Read a single rating (view).
+    ///
+    /// Refreshes the rating's TTL when it exists, so a frequently read rating
+    /// does not silently archive, and returns `NotFound` without touching TTL
+    /// for a missing or already-archived entry.
     pub fn get_rating(env: Env, rater: Address, escrow_id: u64) -> Result<Rating, ReputationError> {
-        env.storage()
-            .persistent()
-            .get(&DataKey::Rating(rater, escrow_id))
-            .ok_or(ReputationError::NotFound)
+        let key = DataKey::Rating(rater, escrow_id);
+        let rating: Option<Rating> = env.storage().persistent().get(&key);
+        match rating {
+            Some(rating) => {
+                env.storage()
+                    .persistent()
+                    .extend_ttl(&key, TTL_THRESHOLD, TTL_EXTEND_TO);
+                Ok(rating)
+            }
+            None => Err(ReputationError::NotFound),
+        }
     }
 
     // -----------------------------------------------------------------------

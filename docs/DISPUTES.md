@@ -359,3 +359,37 @@ member calls `dispute.approve` with the **same** shares before anyone calls
 The initial timeout defaults to seven days and is stored in escrow instance
 storage. `escrow.dispute_timeout_seconds()` reads the current value;
 `escrow.set_dispute_timeout(timeout_seconds)` changes it for future disputes.
+
+## Storage TTL and archival behavior
+
+Dispute persistent entries use the same TTL policy as escrow: refresh when the
+remaining TTL drops below **30 days** (`TTL_THRESHOLD`) and extend to **90 days**
+(`TTL_EXTEND_TO`), measured in ledgers (~17,280 ledgers/day).
+
+| Persistent key | Written by | Refreshed by |
+|----------------|------------|--------------|
+| `Dispute(dispute_id)` | `raise`, `approve`, `arbitrate` | `get`, and every state change through `approve`/`arbitrate` |
+| `EscrowDispute(escrow_contract, escrow_id)` | `raise` | `dispute_for` (view) |
+| `Approval(dispute_id, panel_version, arbitrator)` | `approve` | `approve` (re-vote) and `arbitrate` while counting approvals |
+
+Failed calls roll back all state and TTL changes. A rejected duplicate `raise`,
+a `NotFound` lookup, or an `InsufficientApprovals` result therefore does not
+refresh any entry; a successful view or mutation does.
+
+Archival and recovery assumptions for indexers:
+
+- Entries expire only when their TTL reaches zero. Until then they stay
+  readable even below the refresh threshold, and a successful read/write
+  brings them back to the 90-day target.
+- If a persistent entry has already archived, `get` and `dispute_for` return
+  `NotFound` and do not panic. `arbitrate` counts only live approval entries:
+  an archived vote is treated as absent (`InsufficientApprovals`), and an
+  archived dispute returns `NotFound`. `approve` returns `NotFound` for an
+  archived dispute.
+- Because the duplicate-guard mapping is a persistent entry, archiving it
+  removes the on-chain `AlreadyRaised` guard. Restore archived ledger entries
+  with a Stellar Core restore operation before retrying, or reconcile from the
+  `Raised` / `Approved` / `DisputeResolved` events. Do not interpret
+  `dispute_for` `NotFound` as proof that no dispute was ever raised.
+- Tests in `contracts/dispute/src/test.rs` advance the ledger sequence to cover
+  every live key and simulate missing entries to cover archival behavior.

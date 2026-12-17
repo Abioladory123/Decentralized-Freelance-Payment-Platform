@@ -499,11 +499,8 @@ impl DisputeContract {
         // Keying on `escrow_id` alone permanently blocked the same id on any
         // other escrow contract (a redeploy pointed at this dispute contract, or
         // a staging instance) as `AlreadyRaised` — nothing ever clears the key.
-        if env
-            .storage()
-            .persistent()
-            .has(&DataKey::EscrowDispute(escrow_contract.clone(), escrow_id))
-        {
+        let escrow_key = DataKey::EscrowDispute(escrow_contract.clone(), escrow_id);
+        if env.storage().persistent().has(&escrow_key) {
             return Err(DisputeError::AlreadyRaised);
         }
 
@@ -540,7 +537,6 @@ impl DisputeContract {
             freelancer_share: 0,
         };
         Self::save(&env, id, &dispute);
-        let escrow_key = DataKey::EscrowDispute(escrow_contract, escrow_id);
         env.storage().persistent().set(&escrow_key, &id);
         env.storage()
             .persistent()
@@ -655,6 +651,10 @@ impl DisputeContract {
         if dispute.status == DisputeStatus::Raised {
             dispute.status = DisputeStatus::UnderReview;
             Self::save(&env, dispute_id, &dispute);
+        } else {
+            // `load` refreshed the dispute entry; keep the instance TTL fresh too
+            // because no `save` runs for later approvals.
+            Self::extend_instance(&env);
         }
 
         Approved {
@@ -710,6 +710,11 @@ impl DisputeContract {
             let key = DataKey::Approval(dispute_id, panel_version, arbitrator);
             let approval: Option<Proposal> = env.storage().persistent().get(&key);
             if let Some(p) = approval {
+                // The vote is still being counted, so keep it live until a
+                // decision lands instead of letting a near-expiry vote vanish.
+                env.storage()
+                    .persistent()
+                    .extend_ttl(&key, TTL_THRESHOLD, TTL_EXTEND_TO);
                 if p.client_share == client_share && p.freelancer_share == freelancer_share {
                     approvals += 1;
                 }
