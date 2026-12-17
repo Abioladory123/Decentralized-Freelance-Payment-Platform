@@ -142,10 +142,19 @@ export async function createApp() {
       }
       console.log("[App] Redis rate limiter initialized");
     } else {
-      console.log("[App] Using in-memory rate limiter (REDIS_URL not set)");
+      if (config.NODE_ENV === "production") {
+        console.error(
+          "[App] REDIS_URL is not set in production: rate limiters will use per-replica in-memory counters and will not be shared across replicas (issue #487)",
+        );
+      } else {
+        console.log("[App] Using in-memory rate limiter (REDIS_URL not set)");
+      }
     }
   } catch (err) {
-    console.error("[App] Failed to initialize Redis, falling back to in-memory:", err);
+    console.error(
+      "[App] Failed to initialize Redis, falling back to per-replica in-memory rate limiting (limits will not be shared across replicas):",
+      err,
+    );
     // Continue with in-memory limiter as fallback
   }
 
@@ -165,15 +174,30 @@ export async function createApp() {
   // attacker scripts signature attempts, so 100/min/IP was far too loose. One
   // limiter per route means the two counters are independent: exhausting the
   // challenge budget cannot block the auth call that completes the flow.
+  //
+  // Both limiters MUST share the same Redis store (issue #487). Without it,
+  // express-rate-limit falls back to its in-memory store, so the effective
+  // limit multiplies by the replica count and resets on every restart.
+  //
+  // Fail-safe behaviour when Redis is unavailable: if REDIS_URL is configured
+  // but the connection cannot be established, `redisStore` stays undefined and
+  // the limiters fall back to the in-memory store (the app still starts, but
+  // throttling is per-replica until Redis recovers). In production a missing
+  // REDIS_URL is logged loudly; operators should treat that as a
+  // misconfiguration because limits will not be shared across replicas.
   const authLimit = {
     windowMs: config.AUTH_RATE_LIMIT_WINDOW_MS,
     max: config.AUTH_RATE_LIMIT_MAX,
     store: redisStore,
   };
-  app.use("/api/users/challenge", createAuthRateLimiter({
-    windowMs: 60_000,
-    max: Math.min(10, config.AUTH_RATE_LIMIT_MAX),
-  }));
+  app.use(
+    "/api/users/challenge",
+    createAuthRateLimiter({
+      windowMs: 60_000,
+      max: Math.min(10, config.AUTH_RATE_LIMIT_MAX),
+      store: redisStore,
+    }),
+  );
   app.use("/api/users/auth", createAuthRateLimiter(authLimit));
 
   const handleHealth = async (_req: express.Request, res: express.Response) => {

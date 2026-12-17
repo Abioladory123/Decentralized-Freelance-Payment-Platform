@@ -141,6 +141,13 @@ model Milestone {
   /// resolution settled the milestone (issue #502). Preserved separately so
   /// resolution does not erase the partial-release history.
   preResolutionReleasedAmount Decimal?        @db.Decimal(36, 18)
+  /// Amount refunded to the client when the escrow was terminally refunded
+  /// (expiry or dispute-timeout reclaim), in the same human units as `amount`
+  /// (#485). Non-zero only for milestones that still had funds outstanding at
+  /// the time of the refund; distinguishes refunded from paid.
+  refundedAmount              Decimal         @default(0) @db.Decimal(36, 18)
+  /// When the milestone's outstanding funds were refunded to the client (#485).
+  refundedAt                  DateTime?
   /// Event ids already applied to this milestone, making release replay
   /// idempotent even when the caller does not provide event metadata (#502).
   releaseEventIds             String[]        @default([])
@@ -215,6 +222,9 @@ model MilestoneRelease {
 enum MilestoneStatus {
   PENDING
   RELEASED
+  /// Outstanding funds were returned to the client by a terminal escrow
+  /// refund (expiry or dispute-timeout reclaim) rather than paid out (#485).
+  REFUNDED
 }
 
 // ---------------------------------------------------------------------------
