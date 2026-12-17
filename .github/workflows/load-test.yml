@@ -1,0 +1,127 @@
+name: Load and soak tests
+
+# Issue #559: reproducible performance/soak suite. Manual dispatch for a quick
+# run and a nightly schedule for sustained-operation checks. No production
+# credentials are used; Postgres and the API run locally on the runner.
+on:
+  workflow_dispatch:
+    inputs:
+      duration_seconds:
+        description: API load duration in seconds
+        required: false
+        default: "15"
+      concurrency:
+        description: Concurrent API workers
+        required: false
+        default: "10"
+      sse_connections:
+        description: Concurrent SSE connections
+        required: false
+        default: "20"
+  schedule:
+    # Nightly at 02:30 UTC
+    - cron: "30 2 * * *"
+
+permissions:
+  contents: read
+
+jobs:
+  load-soak:
+    name: API, SSE, indexer and webhook load/soak
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: freelance_stellar
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d freelance_stellar"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/freelance_stellar
+      NODE_ENV: development
+      PORT: "3000"
+      JWT_SECRET: load_test_secret_that_is_at_least_32_chars_long!
+      SOROBAN_RPC_URL: https://soroban-testnet.stellar.org
+      CORS_ORIGIN: http://localhost:5173
+      INDEXER_POLL_INTERVAL_MS: "60000"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+
+      - name: Install backend dependencies
+        working-directory: backend
+        run: npm ci
+
+      - name: Generate Prisma client and apply migrations
+        working-directory: backend
+        run: |
+          npx prisma generate
+          npx prisma migrate deploy
+
+      - name: Seed load-test data
+        run: node scripts/load/seed.mjs
+
+      - name: Start backend
+        working-directory: backend
+        run: |
+          npx tsx src/server.ts > ../backend-load.log 2>&1 &
+          echo $! > ../backend-load.pid
+
+      - name: Wait for /health
+        run: |
+          for i in $(seq 1 60); do
+            if curl -fsS http://localhost:3000/health >/dev/null 2>&1; then
+              echo "backend is ready"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "backend did not become ready"
+          cat backend-load.log
+          exit 1
+
+      - name: Run API and SSE load/soak scenarios
+        env:
+          DURATION_SECONDS: ${{ github.event.inputs.duration_seconds || '15' }}
+          CONCURRENCY: ${{ github.event.inputs.concurrency || '10' }}
+          SSE_CONNECTIONS: ${{ github.event.inputs.sse_connections || '20' }}
+        run: |
+          node scripts/load/run-load-test.mjs \
+            --base-url http://localhost:3000 \
+            --scenario all \
+            --duration "$DURATION_SECONDS" \
+            --concurrency "$CONCURRENCY" \
+            --sse-connections "$SSE_CONNECTIONS" \
+            --jwt-secret "$JWT_SECRET" \
+            --output load-results/load-report.json
+
+      - name: Run synthetic indexer burst and webhook fanout
+        working-directory: backend
+        run: npx tsx ../scripts/load/backend-load.ts
+
+      - name: Stop backend and show logs
+        if: always()
+        run: |
+          if [ -f backend-load.pid ]; then kill "$(cat backend-load.pid)" 2>/dev/null || true; fi
+          tail -n 200 backend-load.log || true
+
+      - name: Upload load test artifacts
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: load-test-results
+          path: load-results
+          if-no-files-found: warn

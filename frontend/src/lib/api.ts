@@ -16,6 +16,8 @@
 
 export const API_BASE_URL = import.meta.env.VITE_API_URL ?? "http://localhost:3000";
 
+import { instrumentedFetch } from "./webVitals";
+
 /**
  * How long a token from `authenticate` is reused.
  *
@@ -242,7 +244,7 @@ async function fetchWithAuth(
   init: RequestInit,
   _token?: string,
 ): Promise<Response> {
-  const res = await fetch(url, init);
+  const res = await instrumentedFetch(url, init);
   if (res.status !== 401) return res;
 
   clearAuthToken(address);
@@ -252,7 +254,7 @@ async function fetchWithAuth(
   }
 
   const retry = async (freshToken: string) =>
-    fetch(url, {
+    instrumentedFetch(url, {
       ...init,
       headers: withBearer(init.headers, freshToken),
     });
@@ -464,7 +466,7 @@ export async function fetchJobsPage(
   query: JobListQuery = {},
   signal?: AbortSignal,
 ): Promise<JobsPage> {
-  const res = await fetch(`${API_BASE_URL}/api/jobs${buildJobsQuery(query)}`, {
+  const res = await instrumentedFetch(`${API_BASE_URL}/api/jobs${buildJobsQuery(query)}`, {
     signal,
   });
   if (!res.ok) throw new Error(`Could not load jobs (HTTP ${res.status})`);
@@ -495,7 +497,7 @@ export async function fetchJobs(
 
 /** Fetch a single job by id (used for milestone deliverables, issue #65). */
 export async function fetchJob(id: string): Promise<JobApi> {
-  const res = await fetch(`${API_BASE_URL}/api/jobs/${encodeURIComponent(id)}`);
+  const res = await instrumentedFetch(`${API_BASE_URL}/api/jobs/${encodeURIComponent(id)}`);
   if (!res.ok) throw new Error(`Could not load job (HTTP ${res.status})`);
   return (await res.json()) as JobApi;
 }
@@ -509,7 +511,7 @@ export async function fetchJobByEscrow(
   escrowId: string | number | bigint,
   signal?: AbortSignal,
 ): Promise<JobApi | null> {
-  const res = await fetch(
+  const res = await instrumentedFetch(
     `${API_BASE_URL}/api/jobs/by-escrow/${encodeURIComponent(escrowId.toString())}`,
     { signal },
   );
@@ -648,7 +650,7 @@ export async function fetchRatingsReceived(
   address: string,
   signal?: AbortSignal,
 ): Promise<ReceivedRatingApi[]> {
-  const res = await fetch(
+  const res = await instrumentedFetch(
     `${API_BASE_URL}/api/reputation/${encodeURIComponent(address)}/ratings`,
     { signal },
   );
@@ -690,7 +692,7 @@ export async function fetchTransactions(
   limit = 20,
   signal?: AbortSignal,
 ): Promise<TransactionHistoryApi> {
-  const res = await fetch(
+  const res = await instrumentedFetch(
     `${API_BASE_URL}/api/users/${encodeURIComponent(address)}/transactions?page=${page}&limit=${limit}`,
     { signal },
   );
@@ -725,7 +727,7 @@ export async function fetchReminders(
   address: string,
   signal?: AbortSignal,
 ): Promise<ReminderApi[]> {
-  const res = await fetch(
+  const res = await instrumentedFetch(
     `${API_BASE_URL}/api/users/${encodeURIComponent(address)}/reminders`,
     { signal },
   );
@@ -785,7 +787,7 @@ export async function fetchReceipt(
   escrowId: string | number | bigint,
   signal?: AbortSignal,
 ): Promise<EscrowReceiptApi> {
-  const res = await fetch(
+  const res = await instrumentedFetch(
     `${API_BASE_URL}/api/escrow/${encodeURIComponent(String(escrowId))}/receipt`,
     { signal },
   );
@@ -890,7 +892,7 @@ export async function authenticate(
 
   const epoch = authEpoch;
   const challenge = (async () => {
-    const challengeRes = await fetch(
+    const challengeRes = await instrumentedFetch(
       `${API_BASE_URL}/api/users/challenge?address=${encodeURIComponent(address)}`,
     );
     if (!challengeRes.ok) {
@@ -899,7 +901,7 @@ export async function authenticate(
     const { nonce } = (await challengeRes.json()) as { nonce: string };
 
     const signature = await signMessage(nonce);
-    const authRes = await fetch(`${API_BASE_URL}/api/users/auth`, {
+    const authRes = await instrumentedFetch(`${API_BASE_URL}/api/users/auth`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ address, signature, nonce }),
@@ -924,7 +926,7 @@ export async function authenticate(
 
 /** Revoke one bearer token on the backend (POST /api/users/logout). */
 export async function logout(token: string): Promise<void> {
-  const res = await fetch(`${API_BASE_URL}/api/users/logout`, {
+  const res = await instrumentedFetch(`${API_BASE_URL}/api/users/logout`, {
     method: "POST",
     headers: { Authorization: `Bearer ${token}` },
   });
@@ -1554,7 +1556,7 @@ export async function fetchFreelancers(
   query: FreelancerListQuery = {},
   signal?: AbortSignal,
 ): Promise<FreelancersResponse> {
-  const res = await fetch(
+  const res = await instrumentedFetch(
     `${API_BASE_URL}/api/users/freelancers${buildFreelancersQuery(query)}`,
     { signal },
   );
@@ -1821,7 +1823,7 @@ export async function fetchUserProfile(
   address: string,
   signal?: AbortSignal,
 ): Promise<UserProfileApi | null> {
-  const res = await fetch(`${API_BASE_URL}/api/users/${encodeURIComponent(address)}`, { signal });
+  const res = await instrumentedFetch(`${API_BASE_URL}/api/users/${encodeURIComponent(address)}`, { signal });
   if (res.status === 404) return null;
   if (!res.ok) throw new Error(`Could not fetch user profile (HTTP ${res.status})`);
   return (await res.json()) as UserProfileApi;

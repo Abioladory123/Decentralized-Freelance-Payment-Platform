@@ -52,7 +52,8 @@ Before issuing any mainnet transactions or deploying production services, ensure
 - [ ] **CORS Origin Restriction:** `CORS_ORIGIN` environment variable locked to production frontend domain(s). Unrestricted wildcard (`*`) is strictly disallowed.
 - [ ] **Rate Limiting:** IP-based and route-specific rate limiting active on `/api/users/challenge`, `/api/users/auth`, and global endpoints.
 - [ ] **Secrets Management:** Environment secrets (`DATABASE_URL`, `JWT_SECRET`) injected via secure secret managers (AWS Secrets Manager, HashiCorp Vault, or Doppler). No secrets in Git.
-- [ ] **Observability & Alerting:** Sentry/Datadog monitoring configured for unhandled exceptions, indexer cursor lag, and contract configuration drift warnings.
+- [ ] **Config Preflight:** `cd backend && npm run preflight` passes for the production environment; `/metrics` authentication (`METRICS_TOKEN` or basic auth) is set; `ENABLE_API_DOCS` is not enabled.
+- [ ] **Observability & Alerting:** Sentry/Datadog monitoring configured for unhandled exceptions, indexer cursor lag, and contract configuration drift warnings. Configure `ALERT_WEBHOOK_URL` for indexer and SLO breach alerts; follow `docs/SLO_MONITORING.md` for SLO targets, dashboard queries and investigation steps.
 
 ---
 

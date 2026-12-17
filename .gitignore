@@ -30,3 +30,6 @@ postgres_data/
 # Test coverage
 coverage/
 
+
+load-results/
+scripts/load/.seed.json

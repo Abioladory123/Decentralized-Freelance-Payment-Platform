@@ -369,7 +369,7 @@ backend/              Express API, Prisma schema + migrations, event indexer
 frontend/             React app, Vitest config, vercel.json
 deployments/          testnet.json — machine-readable record of the live contracts
 scripts/              deploy_testnet.sh, demo_testnet.sh
-docs/                 EVENTS, ASSETS, DISPUTES, REPUTATION, TESTNET, DEPLOYMENT, wave-issues/
+docs/                 EVENTS, ASSETS, DISPUTES, REPUTATION, TESTNET, DEPLOYMENT, CONTRACT_COVERAGE, LOAD_TESTING, SLO_MONITORING, wave-issues/
 render.yaml           Render Blueprint for the backend API
 docker-compose.yml    One-command local stack (Postgres + API + frontend)
 ```
@@ -475,7 +475,7 @@ not just a restart.
 | Variable | Required | Notes |
 |----------|----------|-------|
 | `DATABASE_URL` | ✅ | PostgreSQL connection string |
-| `JWT_SECRET` | ✅ | **At least 32 characters** — the config schema exits the process otherwise |
+| `JWT_SECRET` | ✅ | **At least 32 characters** — the config schema exits the process otherwise. Production also rejects placeholder/dev secrets |
 | `NODE_ENV` | ✅ | `development` \| `production` \| `test` |
 | `STELLAR_NETWORK` | ✅ | `testnet` \| `mainnet` |
 | `SOROBAN_RPC_URL` | ✅ | `https://soroban-testnet.stellar.org` |
@@ -485,14 +485,27 @@ not just a restart.
 | `XLM_CONTRACT_ID` | to pay in XLM | Testnet XLM SAC |
 | `USDC_CONTRACT_ID` | to pay in USDC | Empty until USDC is configured |
 | `ARBITRATOR_ADDRESSES` | for dispute resolution | Fallback panel for `POST /api/disputes/:id/resolve`, used when no `DISPUTE_CONTRACT_ID` is set or the on-chain panel cannot be read (the on-chain `arbitrators()` list is authoritative otherwise). **An empty panel disables the route** — it fails closed |
-| `CORS_ORIGIN` | for production | Comma-separated browser origins allowed to call the API. Empty allows every origin and logs a warning in production |
+| `CORS_ORIGIN` | for production | Comma-separated browser origins allowed to call the API. Production requires explicit `https://` origins (empty, `*`, `http://` and localhost are rejected at startup) |
 | `INDEXER_POLL_INTERVAL_MS` | — | Defaults to `5000` |
 | `CLEANUP_INTERVAL_MS` | — | How often expired `AuthNonce` and `UserSession` rows are deleted. Defaults to `900000` (15 minutes); `0` disables the job |
 | `AUTH_RATE_LIMIT_MAX` | — | Per-IP budget for each wallet-auth route (`/api/users/challenge`, `/api/users/auth`), counted separately. Defaults to `10` |
 | `AUTH_RATE_LIMIT_WINDOW_MS` | — | Window for those budgets, in milliseconds. Defaults to `60000` |
 | `TRUST_PROXY` | — | Reverse proxy hop count (e.g. `1` behind Render/Heroku/Nginx) so rate limiting keys on real client IP. Defaults to `0` |
-| `ENABLE_API_DOCS` | for staging | When `true`, exposes Swagger UI / OpenAPI docs at `/api/docs` even with `NODE_ENV=production`. Defaults to `false` |
+| `ENABLE_API_DOCS` | development/test | Defaults to `false`. Production rejects `ENABLE_API_DOCS=true`; API docs/explorer are not exposed in production |
 | `PORT` | — | Defaults to `3000` |
+| `METRICS_TOKEN` / `METRICS_USER` + `METRICS_PASSWORD` | ✅ in production | Protects `GET /metrics`. Production refuses to start without one of these; the endpoint also fails closed if unconfigured |
+| `FRONTEND_URL` | production | Must be `https://` and non-localhost in production |
+| `ALERT_WEBHOOK_URL` | — | Optional webhook for indexer and SLO breach alerts (must be `https://` in production) |
+| `SLO_ALERT_COOLDOWN_MS` | — | Dedup window for repeated SLO alerts (default `900000`) |
+
+**Fail-fast startup (issue #558):** `backend/src/config.ts` validates the whole
+environment before serving and prints every problem (never secret values).
+Run the same checks manually with `cd backend && npm run preflight` (add
+`-- --on-chain` to compare contract pointers with the chain) or validate deploy
+outputs with `node scripts/preflight.mjs --env-file backend/.env.contracts
+--deployments deployments/testnet.json --require-network testnet`. In
+production, stale contract IDs and on-chain configuration drift also stop
+startup.
 
 ## Testing
 
@@ -520,6 +533,16 @@ npm run build
 
 `test:coverage` writes an lcov report to `coverage/lcov.info`; CI uploads both
 packages' reports to Codecov. Tests also run without coverage via `npm test`.
+
+Contract bytecode coverage uses `cargo-llvm-cov` and enforces the documented
+baseline in CI: see [`docs/CONTRACT_COVERAGE.md`](./docs/CONTRACT_COVERAGE.md).
+
+Load/soak scenarios (API, SSE, indexer bursts, webhook fanout) are documented
+in [`docs/LOAD_TESTING.md`](./docs/LOAD_TESTING.md) and the nightly
+`.github/workflows/load-test.yml` workflow.
+
+Web Vitals/API timing and SLO alerting are documented in
+[`docs/SLO_MONITORING.md`](./docs/SLO_MONITORING.md).
 
 CI runs all three on every push and pull request to `main`, and applies the
 backend's Prisma migrations against a Postgres service so a broken or drifted

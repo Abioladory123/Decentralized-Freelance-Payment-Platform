@@ -9,6 +9,11 @@
 import client from "prom-client";
 import type { RequestHandler } from "express";
 import { prisma } from "../db";
+import {
+  recordApiRequestSample,
+  recordIndexerLagSample,
+  recordWebVitalSample,
+} from "./slo";
 
 export const register = new client.Registry();
 
@@ -47,6 +52,54 @@ export const indexerSyncLagLedgers = new client.Gauge({
 export const indexerDeadLetterCount = new client.Gauge({
   name: "freelance_indexer_dead_letter_count",
   help: "Total number of failed unhandled contract events recorded in IndexerDeadLetter",
+  registers: [register],
+});
+
+// Webhook delivery metrics (issue #560)
+export const webhookDeliveryDurationSeconds = new client.Histogram({
+  name: "freelance_webhook_delivery_duration_seconds",
+  help: "Duration of webhook delivery attempts in seconds",
+  labelNames: ["event", "result"] as const,
+  buckets: [0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30],
+  registers: [register],
+});
+
+export const webhookDeliveriesTotal = new client.Counter({
+  name: "freelance_webhook_deliveries_total",
+  help: "Total webhook deliveries by event and result",
+  labelNames: ["event", "result"] as const,
+  registers: [register],
+});
+
+// Browser Web Vitals (issue #560). Labels are bounded and contain no PII.
+export const frontendWebVitals = new client.Histogram({
+  name: "freelance_frontend_web_vitals",
+  help: "Browser Web Vitals reported by the frontend (LCP/INP/CLS/TTFB)",
+  labelNames: ["metric", "route"] as const,
+  buckets: [0.01, 0.05, 0.1, 0.2, 0.5, 1, 2.5, 4, 8, 15, 30],
+  registers: [register],
+});
+
+export const frontendApiRequestDurationSeconds = new client.Histogram({
+  name: "freelance_frontend_api_request_duration_seconds",
+  help: "Browser-observed API request duration in seconds",
+  labelNames: ["method", "route", "status_class"] as const,
+  buckets: [0.01, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10],
+  registers: [register],
+});
+
+export const frontendApiRequestsTotal = new client.Counter({
+  name: "freelance_frontend_api_requests_total",
+  help: "Browser-observed API requests by method, route and status class",
+  labelNames: ["method", "route", "status_class"] as const,
+  registers: [register],
+});
+
+// SLO alert outcomes (issue #560)
+export const sloAlertsTotal = new client.Counter({
+  name: "freelance_slo_alerts_total",
+  help: "SLO alert evaluations by SLO id and outcome (sent/suppressed/resolved)",
+  labelNames: ["slo", "outcome"] as const,
   registers: [register],
 });
 
@@ -121,6 +174,57 @@ export function setIndexerMetrics(data: {
   if (data.deadLetterCount !== undefined) {
     indexerDeadLetterCount.set(data.deadLetterCount);
   }
+  const lagValue =
+    data.lag !== undefined
+      ? Math.max(0, data.lag)
+      : data.latestLedger !== undefined && data.cursorLedger !== undefined
+        ? Math.max(0, data.latestLedger - data.cursorLedger)
+        : undefined;
+  if (lagValue !== undefined) recordIndexerLagSample(lagValue);
+}
+
+/** Record a webhook delivery attempt for Prometheus and SLO evaluation. */
+export function recordWebhookDeliveryMetrics(
+  event: string,
+  success: boolean,
+  durationMs: number,
+): void {
+  const safeEvent = event.slice(0, 64) || "unknown";
+  const result = success ? "success" : "failure";
+  webhookDeliveriesTotal.inc({ event: safeEvent, result });
+  webhookDeliveryDurationSeconds.observe({ event: safeEvent, result }, durationMs / 1000);
+}
+
+/** Record browser-observed API timing (no PII; route is normalized). */
+export function recordFrontendApiTiming(data: {
+  method: string;
+  route: string;
+  durationMs: number;
+  statusCode?: number;
+  ok?: boolean;
+}): void {
+  const method = data.method.toUpperCase().slice(0, 10) || "GET";
+  const route = data.route.slice(0, 120) || "/";
+  const statusClass =
+    data.statusCode && data.statusCode > 0
+      ? `${Math.floor(data.statusCode / 100)}xx`
+      : data.ok === false
+        ? "network_error"
+        : "unknown";
+  frontendApiRequestsTotal.inc({ method, route, status_class: statusClass });
+  frontendApiRequestDurationSeconds.observe(
+    { method, route, status_class: statusClass },
+    Math.max(0, data.durationMs) / 1000,
+  );
+  recordApiRequestSample(Math.max(0, data.durationMs), data.statusCode ?? (data.ok === false ? 500 : 200));
+}
+
+/** Record one sampled browser Web Vital. Route is sanitized by the route. */
+export function recordWebVitalMetric(metric: string, value: number, route: string): void {
+  const safeMetric = metric.toUpperCase().slice(0, 16);
+  const safeRoute = route.slice(0, 120) || "/";
+  frontendWebVitals.observe({ metric: safeMetric, route: safeRoute }, value);
+  recordWebVitalSample(safeMetric, value);
 }
 
 function withTimeout<T>(promise: Promise<T>, timeoutMs = 1000): Promise<T> {
@@ -200,7 +304,8 @@ export function metricsMiddleware(): RequestHandler {
 
     const startedAt = process.hrtime.bigint();
     res.on("finish", () => {
-      const durationSec = Number(process.hrtime.bigint() - startedAt) / 1e9;
+      const durationMs = Number(process.hrtime.bigint() - startedAt) / 1e6;
+      const durationSec = durationMs / 1000;
       const route = req.baseUrl || req.route?.path
         ? `${req.baseUrl || ""}${req.route?.path || ""}`
         : req.path || "unknown";
@@ -212,6 +317,7 @@ export function metricsMiddleware(): RequestHandler {
         { method, route, status_code: statusCode },
         Number(durationSec.toFixed(6)),
       );
+      recordApiRequestSample(durationMs, res.statusCode);
     });
     next();
   };

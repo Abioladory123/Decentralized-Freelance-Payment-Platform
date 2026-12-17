@@ -97,8 +97,15 @@ export function tracingMiddleware(): RequestHandler {
       traceId = crypto.randomBytes(16).toString("hex");
     }
 
+    const inboundRequestId = req.get("X-Request-Id");
+    const correlationId =
+      inboundRequestId && /^[A-Za-z0-9._:-]{8,128}$/.test(inboundRequestId)
+        ? inboundRequestId
+        : traceId;
     res.setHeader("X-Trace-Id", traceId);
+    res.setHeader("X-Request-Id", correlationId);
     res.locals.traceId = traceId;
+    res.locals.correlationId = correlationId;
     (req as unknown as { traceId?: string }).traceId = traceId;
 
     res.on("finish", () => {

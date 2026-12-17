@@ -162,6 +162,25 @@ ARBITRATOR_ADDRESSES=$ADMIN
 ENV
 echo "==> Wrote $BE_ENV"
 
+echo "==> Validating deployment configuration and on-chain pointers"
+node "$REPO_ROOT/scripts/preflight.mjs" \
+  --env-file "$BE_ENV" \
+  --deployments "$DEPLOYMENTS_DIR/testnet.json" \
+  --require-network "$NETWORK"
+
+# Read the pointers back from chain before declaring success.
+ON_CHAIN_DISPUTE="$(invoke "$ESCROW_CONTRACT_ID" dispute_contract | tr -d '"[:space:]')"
+if [ "$ON_CHAIN_DISPUTE" != "$DISPUTE_CONTRACT_ID" ]; then
+  echo "error: escrow.dispute_contract is $ON_CHAIN_DISPUTE, expected $DISPUTE_CONTRACT_ID" >&2
+  exit 1
+fi
+ON_CHAIN_THRESHOLD="$(invoke "$DISPUTE_CONTRACT_ID" threshold | tr -d '"[:space:]')"
+if [ "$ON_CHAIN_THRESHOLD" != "1" ]; then
+  echo "error: dispute.threshold is $ON_CHAIN_THRESHOLD, expected 1" >&2
+  exit 1
+fi
+echo "    on-chain pointers verified (escrow->dispute, dispute threshold)"
+
 cat <<CHECKLIST
 
 ==> Redeploy checklist — every consumer of these ids must be updated:

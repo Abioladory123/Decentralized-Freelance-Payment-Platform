@@ -15,7 +15,14 @@
 import { SorobanRpc } from "@stellar/stellar-sdk";
 import { config } from "../config";
 import { prisma } from "../db";
-import { setIndexerMetrics, indexerRetentionGapLedgers } from "./metrics";
+import { setIndexerMetrics, indexerRetentionGapLedgers, sloAlertsTotal } from "./metrics";
+import {
+  evaluateSloBreaches,
+  type SloBreach,
+  type SloId,
+  type SloSample,
+  type SloTargets,
+} from "./slo";
 
 export interface IndexerAlertOptions {
   cursorLedger?: number;
@@ -277,4 +284,159 @@ export async function checkRetentionWindowAlert(
   }
 
   return { alerted: true, webhookSent, payload };
+}
+
+// ---------------------------------------------------------------------------
+// SLO breach alerting with cooldown/dedup (issue #560)
+// ---------------------------------------------------------------------------
+
+export interface SloAlertOptions {
+  sample?: SloSample;
+  targets?: Partial<SloTargets>;
+  webhookUrl?: string;
+  cooldownMs?: number;
+  now?: number;
+  fetchFn?: typeof fetch;
+  log?: (message: string) => void;
+}
+
+export interface SloAlertPayload {
+  event: "slo_alert";
+  type: "SLO_BREACH";
+  severity: "warning" | "critical";
+  message: string;
+  text: string;
+  details: {
+    breaches: Array<{
+      id: string;
+      metric: string;
+      observed: number;
+      threshold: number;
+      unit: string;
+      message: string;
+    }>;
+  };
+  timestamp: string;
+}
+
+export interface SloAlertStatus {
+  breaches: SloBreach[];
+  sent: SloBreach[];
+  suppressed: SloBreach[];
+  resolved: string[];
+  alertsSent: string[];
+}
+
+const lastSentAt = new Map<SloId, number>();
+const activeSloBreaches = new Set<SloId>();
+
+/** Reset cooldown/dedup state; intended for tests. */
+export function resetSloAlertState(): void {
+  lastSentAt.clear();
+  activeSloBreaches.clear();
+}
+
+/**
+ * Evaluate SLO breaches from a sample (or the caller-supplied live sample),
+ * dispatch one webhook containing every due breach, and suppress repeats
+ * inside the cooldown window. Resolved breaches clear their dedup state so a
+ * new incident alerts immediately.
+ */
+export async function checkSloAlerts(options: SloAlertOptions = {}): Promise<SloAlertStatus> {
+  const now = options.now ?? Date.now();
+  const cooldownMs = options.cooldownMs ?? config.SLO_ALERT_COOLDOWN_MS;
+  const webhookUrl = options.webhookUrl ?? config.ALERT_WEBHOOK_URL;
+  const fetchFn = options.fetchFn ?? fetch;
+  const log = options.log ?? console.warn;
+
+  const targets: SloTargets = {
+    apiLatencyP95Ms: config.API_LATENCY_SLO_MS,
+    apiErrorRate: config.API_ERROR_RATE_SLO,
+    indexerLagLedgers: config.INDEXER_LAG_ALERT_THRESHOLD,
+    webhookFailureRate: config.WEBHOOK_FAILURE_SLO,
+    lcpP75Ms: config.WEB_VITALS_LCP_SLO_MS,
+    inpP75Ms: config.WEB_VITALS_INP_SLO_MS,
+    clsP75: config.WEB_VITALS_CLS_SLO,
+    ttfbP75Ms: config.WEB_VITALS_TTFB_SLO_MS,
+    ...options.targets,
+  };
+
+  const sample = options.sample ?? {};
+  const breaches = evaluateSloBreaches(sample, targets);
+
+  const breachedIds = new Set(breaches.map((breach) => breach.id));
+  const resolved: string[] = [];
+  for (const id of [...activeSloBreaches]) {
+    if (!breachedIds.has(id)) {
+      activeSloBreaches.delete(id);
+      lastSentAt.delete(id);
+      resolved.push(id);
+      sloAlertsTotal.inc({ slo: id, outcome: "resolved" });
+    }
+  }
+
+  const sent: SloBreach[] = [];
+  const suppressed: SloBreach[] = [];
+  for (const breach of breaches) {
+    const last = lastSentAt.get(breach.id);
+    if (last !== undefined && now - last < cooldownMs) {
+      suppressed.push(breach);
+      sloAlertsTotal.inc({ slo: breach.id, outcome: "suppressed" });
+    } else {
+      sent.push(breach);
+    }
+  }
+
+  const alertsSent: string[] = [];
+  if (sent.length > 0) {
+    for (const breach of sent) activeSloBreaches.add(breach.id);
+
+    const critical = sent.some((breach) => breach.observed > breach.threshold * 2);
+    const message = `[ALERT] SLO breach: ${sent.map((breach) => breach.message).join("; ")}`;
+    log(`[alerts] ${message}`);
+
+    const payload: SloAlertPayload = {
+      event: "slo_alert",
+      type: "SLO_BREACH",
+      severity: critical ? "critical" : "warning",
+      message,
+      text: message,
+      details: {
+        breaches: sent.map((breach) => ({
+          id: breach.id,
+          metric: breach.metric,
+          observed: breach.observed,
+          threshold: breach.threshold,
+          unit: breach.unit,
+          message: breach.message,
+        })),
+      },
+      timestamp: new Date(now).toISOString(),
+    };
+
+    if (webhookUrl) {
+      try {
+        const res = await fetchFn(webhookUrl, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        if (!res.ok) {
+          console.error(`[alerts] SLO alert webhook responded with status ${res.status}`);
+        } else {
+          alertsSent.push(webhookUrl);
+          for (const breach of sent) {
+            lastSentAt.set(breach.id, now);
+            sloAlertsTotal.inc({ slo: breach.id, outcome: "sent" });
+          }
+        }
+      } catch (dispatchErr) {
+        console.error("[alerts] Failed to dispatch SLO alert webhook:", dispatchErr);
+      }
+    } else {
+      console.warn("[alerts] SLO breach detected but no ALERT_WEBHOOK_URL is configured.");
+    }
+  }
+
+  return { breaches, sent, suppressed, resolved, alertsSent };
 }

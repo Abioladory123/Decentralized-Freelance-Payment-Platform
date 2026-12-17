@@ -190,7 +190,7 @@ Build is `backend/Dockerfile`; it executes `node dist/server.js`. Attach a Postg
 | `DATABASE_TIMEOUT_MS` | optional database query statement timeout and pool acquisition timeout in ms (default `10000`) |
 | `REPLICA_URL` | optional PostgreSQL read replica connection string. When set, `/health` probes it with `pg_last_xact_replay_timestamp()` and reports lag metrics (issue #381). Unset leaves the health payload unchanged |
 | `REPLICA_LAG_THRESHOLD_MS` | replication lag above this many milliseconds marks `/health` as `degraded` with HTTP 503 (default `30000`) |
-| `JWT_SECRET` | **at least 32 characters** — the config schema exits the process otherwise |
+| `JWT_SECRET` | **at least 32 characters** — the config schema exits the process otherwise. Production rejects placeholder/dev secrets |
 | `NODE_ENV` | `production` |
 | `STELLAR_NETWORK` | `testnet` |
 | `SOROBAN_RPC_URL` | `https://soroban-testnet.stellar.org` |
@@ -198,7 +198,11 @@ Build is `backend/Dockerfile`; it executes `node dist/server.js`. Attach a Postg
 | `XLM_CONTRACT_ID` | the testnet XLM SAC (stable across contract deploys, so it is committed in `render.yaml`) |
 | `ARBITRATOR_ADDRESSES` | comma-separated panel addresses allowed to call `POST /api/disputes/:id/resolve`. Set it alongside the contract ids; empty **disables** the route (it fails closed) |
 | `DEPLOYMENTS_FILE` | optional path to the deploy record for the startup freshness check; defaults to `deployments/testnet.json` |
-| `CORS_ORIGIN` | the Vercel origin, e.g. `https://your-app.vercel.app`. Required in production: an empty value or `*` stops the backend at startup (empty allows every origin only in development) |
+| `CORS_ORIGIN` | explicit `https://` origin(s), e.g. `https://your-app.vercel.app`. Required in production: empty, `*`, `http://` or localhost stops the backend at startup |
+| `METRICS_TOKEN` or `METRICS_USER` + `METRICS_PASSWORD` | **required in production** to protect `/metrics`; the endpoint fails closed if unset |
+| `FRONTEND_URL` | `https://` origin used in email links (no localhost in production) |
+| `USDC_CONTRACT_ID` / `XLM_CONTRACT_ID` | at least one valid asset contract ID is required in production; all configured contract IDs must be distinct valid `C...` strkeys |
+| `ALERT_WEBHOOK_URL` | optional `https://` webhook for indexer and SLO alerts |
 | `INDEXER_POLL_INTERVAL_MS` | `5000` is fine; raise it to reduce RPC traffic |
 | `AUTH_RATE_LIMIT_MAX` / `AUTH_RATE_LIMIT_WINDOW_MS` | Per-IP budget for each wallet-auth route, counted separately (default `10` per `60000` ms). Raise it only if a shared NAT makes legitimate logins collide |
 | `REDIS_URL` | Enables shared rate limits, one-time SSE stream tickets, and cross-replica message pub/sub. Recommended for any multi-replica deployment; without it fan-out and tickets are process-local |
@@ -206,6 +210,13 @@ Build is `backend/Dockerfile`; it executes `node dist/server.js`. Attach a Postg
 | `SSE_HEARTBEAT_INTERVAL_MS` | Keepalive comment interval on open SSE streams (default `15000`). Keeps proxies from timing out idle chats |
 | `SSE_AUTH_REVALIDATION_INTERVAL_MS` | How often open streams re-check the session/JWT against revocation (default `30000`). Invalid sessions receive an `auth-error` event and are closed |
 | `SSE_MAX_CONNECTIONS` / `SSE_MAX_CONNECTIONS_PER_USER` | Per-process stream caps (default `1000` total, `5` per wallet). Excess connections get HTTP 429 |
+
+Run `cd backend && npm run preflight` before starting a deployment (add
+`-- --on-chain` to verify contract pointers), and run
+`node scripts/preflight.mjs --env-file backend/.env.contracts --deployments deployments/testnet.json --require-network testnet`
+after a contract deploy. Production startup refuses stale contract IDs,
+on-chain drift, missing contract/asset IDs, `ENABLE_API_DOCS=true`, insecure
+URLs/secrets and unauthenticated metrics, printing every problem at once.
 
 Any managed Postgres works. [Tiger Cloud](https://www.tigerdata.com/cloud) has a
 free tier (two services, 750 MB each) and speaks plain PostgreSQL, so Prisma

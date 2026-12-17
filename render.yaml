@@ -90,6 +90,14 @@ services:
       - key: CORS_ORIGIN
         value: https://stellar-freelance-frontend.vercel.app
 
+      # Issue #558: production refuses to start when /metrics is unprotected.
+      - key: METRICS_TOKEN
+        generateValue: true
+
+      # Issue #560: optional alert webhook for SLO/indexer breaches.
+      - key: ALERT_WEBHOOK_URL
+        sync: false
+
       - key: INDEXER_POLL_INTERVAL_MS
         value: "5000"
 

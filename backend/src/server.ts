@@ -8,21 +8,51 @@ import { createShutdownHandler } from "./lib/shutdown";
 import { startCleanupJob } from "./lib/cleanup";
 import { startWebhookRetryWorker } from "./lib/webhooks";
 import { startReconciliationJob } from "./lib/reconciliation";
-import { verifyContractConfigurationSync } from "./lib/contractFreshness";
+import { verifyContractConfigurationSync } from "./lib/contractFreshness";import {
+  compareContractIds,
+  describeFreshness,
+  loadDeploymentRecord,
+  resolveDeploymentsFile,
+} from "./lib/contractFreshness";
 
 async function main() {
   await initTracing();
   await prisma.$connect();
 
-  // Automated contract configuration drift check (issue #316)
+  // Contract ids for the latest deploy: production must not start against
+  // superseded contracts (issue #558). Development keeps the loud warning.
+  const deploymentsFile = resolveDeploymentsFile(process.env);
+  const deploymentRecord = deploymentsFile ? loadDeploymentRecord(deploymentsFile) : null;
+  const freshness = compareContractIds(
+    {
+      escrow: config.ESCROW_CONTRACT_ID,
+      dispute: config.DISPUTE_CONTRACT_ID,
+      reputation: config.REPUTATION_CONTRACT_ID,
+    },
+    deploymentRecord,
+  );
+  const freshnessWarning = describeFreshness(freshness);
+  if (freshnessWarning) {
+    if (config.NODE_ENV === "production" && freshness.status === "stale") {
+      throw new Error(`${freshnessWarning}\nRefusing to start production with stale contract IDs.`);
+    }
+    console.warn(freshnessWarning);
+  }
+
+  // Automated contract configuration drift check (issue #316). In production a
+  // drift is fatal instead of only a warning.
   if (config.ESCROW_CONTRACT_ID || config.DISPUTE_CONTRACT_ID) {
     try {
-      await verifyContractConfigurationSync({
+      const sync = await verifyContractConfigurationSync({
         escrowContractId: config.ESCROW_CONTRACT_ID,
         disputeContractId: config.DISPUTE_CONTRACT_ID,
         arbitratorAddresses: config.ARBITRATOR_ADDRESSES,
       });
+      if (sync.status === "drifted" && config.NODE_ENV === "production") {
+        throw new Error("On-chain contract configuration drift detected; refusing production startup.");
+      }
     } catch (err) {
+      if (config.NODE_ENV === "production") throw err;
       console.warn("[config] Contract configuration verification warning:", err);
     }
   }

@@ -5,6 +5,7 @@ import { isListed, parseList } from "../lib/access";
 import { requireAuth } from "../middleware/auth";
 import { AppError } from "../middleware/errorHandler";
 import { dispatchEvent, restoreDeadLetterEvent } from "../indexer";
+import { SLO_DEFINITIONS, getSloSample } from "../lib/slo";
 
 export const adminIndexerRouter = Router();
 
@@ -191,6 +192,24 @@ export async function getDatabaseHealth(dbClient: typeof prisma = prisma) {
     };
   }
 }
+
+// GET /api/admin/indexer/slo (issue #560)
+adminIndexerRouter.get("/slo", requireAuth, requireIndexerAdmin, (_req, res) => {
+  res.json({
+    targets: SLO_DEFINITIONS,
+    sample: getSloSample(),
+    alertThresholds: {
+      apiLatencyP95Ms: config.API_LATENCY_SLO_MS,
+      apiErrorRate: config.API_ERROR_RATE_SLO,
+      indexerLagLedgers: config.INDEXER_LAG_ALERT_THRESHOLD,
+      webhookFailureRate: config.WEBHOOK_FAILURE_SLO,
+      lcpP75Ms: config.WEB_VITALS_LCP_SLO_MS,
+      inpP75Ms: config.WEB_VITALS_INP_SLO_MS,
+      clsP75: config.WEB_VITALS_CLS_SLO,
+      ttfbP75Ms: config.WEB_VITALS_TTFB_SLO_MS,
+    },
+  });
+});
 
 // GET /api/admin/db-health & GET /api/admin/indexer/db-health (issue #378)
 adminIndexerRouter.get("/db-health", requireAuth, requireIndexerAdmin, async (_req, res, next) => {

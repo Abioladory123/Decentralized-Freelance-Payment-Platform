@@ -1,0 +1,81 @@
+{
+  "title": "Stellar Freelance - SLO and Web Vitals",
+  "uid": "freelance-slo",
+  "schemaVersion": 39,
+  "refresh": "30s",
+  "panels": [
+    {
+      "type": "timeseries",
+      "title": "API latency P95 (s)",
+      "gridPos": { "x": 0, "y": 0, "w": 12, "h": 8 },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95, sum(rate(freelance_http_request_duration_seconds_bucket[5m])) by (le, route))",
+          "legendFormat": "{{route}}"
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "s", "thresholds": { "steps": [ { "color": "green", "value": null }, { "color": "red", "value": 0.5 } ] } } }
+    },
+    {
+      "type": "timeseries",
+      "title": "API 5xx error rate",
+      "gridPos": { "x": 12, "y": 0, "w": 12, "h": 8 },
+      "targets": [
+        {
+          "expr": "sum(rate(freelance_http_requests_total{status_code=~\"5..\"}[5m])) / clamp_min(sum(rate(freelance_http_requests_total[5m])), 1)",
+          "legendFormat": "5xx ratio"
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "percentunit", "thresholds": { "steps": [ { "color": "green", "value": null }, { "color": "red", "value": 0.01 } ] } } }
+    },
+    {
+      "type": "timeseries",
+      "title": "Indexer lag (ledgers)",
+      "gridPos": { "x": 0, "y": 8, "w": 8, "h": 8 },
+      "targets": [
+        { "expr": "freelance_indexer_sync_lag_ledgers", "legendFormat": "lag" }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Webhook failure ratio",
+      "gridPos": { "x": 8, "y": 8, "w": 8, "h": 8 },
+      "targets": [
+        {
+          "expr": "sum(rate(freelance_webhook_deliveries_total{result=\"failure\"}[5m])) / clamp_min(sum(rate(freelance_webhook_deliveries_total[5m])), 1)",
+          "legendFormat": "failure ratio"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Web Vitals P75 (s)",
+      "gridPos": { "x": 16, "y": 8, "w": 8, "h": 8 },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.75, sum(rate(freelance_frontend_web_vitals_bucket{metric=~\"LCP|INP|TTFB\"}[10m])) by (le, metric, route))",
+          "legendFormat": "{{metric}} {{route}}"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Browser API timing P95 (s)",
+      "gridPos": { "x": 0, "y": 16, "w": 12, "h": 8 },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95, sum(rate(freelance_frontend_api_request_duration_seconds_bucket[10m])) by (le, route))",
+          "legendFormat": "{{route}}"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "SLO alerts by outcome",
+      "gridPos": { "x": 12, "y": 16, "w": 12, "h": 8 },
+      "targets": [
+        { "expr": "sum by (slo, outcome) (increase(freelance_slo_alerts_total[1h]))", "legendFormat": "{{slo}} {{outcome}}" }
+      ]
+    }
+  ]
+}

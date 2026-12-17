@@ -14,8 +14,14 @@ export function metricsAuth(): RequestHandler {
     const password = config.METRICS_PASSWORD;
     const token = config.METRICS_TOKEN;
 
-    // When no auth credentials are configured, allow access
+    // Fail closed in production: an unauthenticated /metrics endpoint would
+    // expose operational internals. config.ts also refuses to start production
+    // without credentials; this is defense in depth for tests/custom wiring.
     if (!user && !password && !token) {
+      if (config.NODE_ENV === "production") {
+        res.setHeader("WWW-Authenticate", 'Basic realm="Prometheus Metrics"');
+        return res.status(503).send("Metrics endpoint authentication is not configured\n");
+      }
       return next();
     }
 

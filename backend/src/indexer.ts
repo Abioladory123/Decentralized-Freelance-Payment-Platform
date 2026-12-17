@@ -70,12 +70,18 @@ import {
 } from "./lib/notifications";
 import { invalidateFreelancerDirectory } from "./lib/cache";
 import { dispatchWebhooksForEvent } from "./lib/webhooks";
-import { checkIndexerLagAlert, checkRetentionWindowAlert, type RetentionGapInfo } from "./lib/alerts";
+import {
+  checkIndexerLagAlert,
+  checkRetentionWindowAlert,
+  checkSloAlerts,
+  type RetentionGapInfo,
+} from "./lib/alerts";
 import { IndexerLeaseManager, createPrismaLeaseStore } from "./lib/indexerLease";
 import {
   buildApprovalProgress,
   mapChainDisputeStatus,
 } from "./lib/disputeStatus";
+import { getSloSample } from "./lib/slo";
 
 /** Re-exported for callers (and tests) that work with raw contract events. */
 export type { ContractEventLike } from "./lib/events";
@@ -361,6 +367,7 @@ async function poll() {
         latestLedger: cachedChainTip ?? undefined,
         rpcServer,
       });
+      await checkSloAlerts({ sample: getSloSample() });
     } catch (alertErr) {
       console.error("[indexer] Alert check error:", alertErr);
     }

@@ -29,6 +29,7 @@ import { messagesRouter } from "./routes/messages";
 import { configureMessageBus } from "./lib/messageBus";
 import { configureStreamTicketStore } from "./lib/streamTickets";
 import { redactSensitiveUrl } from "./lib/logRedaction";
+import { telemetryRouter } from "./routes/telemetry";
 import { tracingMiddleware } from "./lib/tracing";
 import { metricsMiddleware } from "./lib/metrics";
 import { metricsRouter } from "./routes/metrics";
@@ -281,6 +282,7 @@ export async function createApp() {
   app.use("/api/webhooks", webhooksRouter);
   app.use("/api/admin/indexer", adminIndexerRouter);
   app.use("/api/messages", messagesRouter);
+  app.use("/api/telemetry", telemetryRouter);
 
   // Unmatched paths fall through to Express's built-in final handler, which
   // answers HTML — unlike every route above. Answer them as JSON instead.

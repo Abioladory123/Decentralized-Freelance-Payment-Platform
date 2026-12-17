@@ -9,6 +9,8 @@
 
 import crypto from "node:crypto";
 import { prisma } from "../db";
+import { recordWebhookDeliveryMetrics } from "./metrics";
+import { recordWebhookSample } from "./slo";
 
 export interface WebhookPayload {
   event: string;
@@ -59,9 +61,15 @@ export async function deliverWebhookWithRetry(
   const sleeper = options.sleepFn ?? defaultSleep;
 
   const signature = computeWebhookSignature(payload, secret);
+  const startedAt = Date.now();
 
   let lastError: string | undefined;
   let lastStatus: number | undefined;
+  const finish = (result: DeliveryResult): DeliveryResult => {
+    recordWebhookDeliveryMetrics(event, result.success, Date.now() - startedAt);
+    recordWebhookSample(result.success);
+    return result;
+  };
 
   for (let attempt = 1; attempt <= maxRetries; attempt++) {
     try {
@@ -78,7 +86,7 @@ export async function deliverWebhookWithRetry(
 
       lastStatus = response.status;
       if (response.ok) {
-        return { attempt, success: true, statusCode: response.status };
+        return finish({ attempt, success: true, statusCode: response.status });
       }
 
       lastError = `HTTP ${response.status} ${response.statusText}`;
@@ -92,12 +100,12 @@ export async function deliverWebhookWithRetry(
     }
   }
 
-  return {
+  return finish({
     attempt: maxRetries,
     success: false,
     statusCode: lastStatus,
     error: lastError,
-  };
+  });
 }
 
 export interface WebhookSubscriptionRecord {

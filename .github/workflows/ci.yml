@@ -38,7 +38,7 @@ jobs:
           # The `stable` branch's action.yml defaults the toolchain to
           # `stable`; once pinned by SHA, say it outright.
           toolchain: stable
-          components: rustfmt, clippy
+          components: rustfmt, clippy, llvm-tools-preview
           # Soroban SDK v28+ builds for wasm32v1-none (not wasm32-unknown-unknown).
           targets: wasm32v1-none
 
@@ -54,6 +54,36 @@ jobs:
 
       - name: Test
         run: cargo test
+
+      # Issue #557: instrument contract tests and enforce the coverage gate.
+      # The report covers escrow/dispute/reputation separately and excludes only
+      # the ABI-only interface crate and test harness files.
+      - name: Install cargo-llvm-cov
+        run: cargo install cargo-llvm-cov --locked
+
+      - name: Contract coverage (lcov, html, gate)
+        run: ../scripts/coverage_contracts.sh
+
+      - name: Upload contract coverage artifact
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: contracts-coverage
+          path: contracts/target/coverage
+          if-no-files-found: warn
+
+      - name: Upload contract coverage
+        if: ${{ !cancelled() }}
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          files: |
+            ./contracts/target/coverage/lcov.info
+            ./contracts/target/coverage/escrow.lcov.info
+            ./contracts/target/coverage/dispute.lcov.info
+            ./contracts/target/coverage/reputation.lcov.info
+          flags: contracts
+          fail_ci_if_error: false
+          token: ${{ secrets.CODECOV_TOKEN }}
 
       # The Soroban SDK build script requires stellar-cli v25.2.0+ to build wasm.
       - uses: stellar/stellar-cli@c0f4d0da891bbf214c08b8c5035ae6db80e9a3bd # v28.1.0

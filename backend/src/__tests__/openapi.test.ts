@@ -76,6 +76,21 @@ async function allRouterRoutes(): Promise<string[]> {
   ];
 }
 
+/** Complete, valid production env for tests that re-import config. */
+function stubValidProductionEnv(): void {
+  vi.stubEnv("NODE_ENV", "production");
+  vi.stubEnv("CORS_ORIGIN", "https://app.example.com");
+  vi.stubEnv("FRONTEND_URL", "https://app.example.com");
+  vi.stubEnv("SOROBAN_RPC_URL", "https://soroban-testnet.stellar.org");
+  vi.stubEnv("JWT_SECRET", "Pr0d-S3cret-Value-With-Plenty-Of-Variety-9xQ!");
+  vi.stubEnv("DATABASE_URL", "postgresql://user:pass@db.example.com:5432/freelance");
+  vi.stubEnv("METRICS_TOKEN", "metrics-production-token-1234567890");
+  vi.stubEnv("ESCROW_CONTRACT_ID", "CALNRFGMUI7MLNLWO445U2BSDENF6DENURHXXFFRT6PV5GSOQX7GZGP7");
+  vi.stubEnv("DISPUTE_CONTRACT_ID", "CB24TF5GPP7EA6VWK4KZWBHHSY6FWNV3DKOGSZSDK347EODGGNPN7IMF");
+  vi.stubEnv("REPUTATION_CONTRACT_ID", "CA5GXR4LVH5DYGB2RZDFAM3VNJW6LQ5EKUKURSLZBJGAH7LFJAOHKSET");
+  vi.stubEnv("XLM_CONTRACT_ID", "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC");
+}
+
 describe("OpenAPI document", () => {
   it("is served as JSON at /api/docs/openapi.json", async () => {
     const res = await fetch(`${baseUrl}/api/docs/openapi.json`);
@@ -164,10 +179,7 @@ describe("OpenAPI document", () => {
 
   it("is not mounted in production", async () => {
     vi.resetModules();
-    vi.stubEnv("NODE_ENV", "production");
-    // Production refuses to start with an empty CORS allowlist; supply one so
-    // this test observes the docs gate rather than config validation.
-    vi.stubEnv("CORS_ORIGIN", "https://app.example.com");
+    stubValidProductionEnv();
 
     const { createApp } = (await import("../app")) as { createApp: () => Promise<Express> };
     const app = await createApp();
@@ -187,29 +199,26 @@ describe("OpenAPI document", () => {
     }
   });
 
-  it("is mounted in production when ENABLE_API_DOCS is true (issue #263)", async () => {
-    vi.resetModules();
-    vi.stubEnv("NODE_ENV", "production");
-    vi.stubEnv("CORS_ORIGIN", "https://app.example.com");
-    vi.stubEnv("ENABLE_API_DOCS", "true");
-
-    const { createApp } = (await import("../app")) as { createApp: () => Promise<Express> };
-    const app = await createApp();
-    const stagingServer = await new Promise<Server>((resolve) => {
-      const s = app.listen(0, "127.0.0.1", () => resolve(s));
-    });
-    const address = stagingServer.address();
-    if (address === null || typeof address === "string") throw new Error("no port assigned");
-
-    try {
-      const res = await fetch(`http://127.0.0.1:${address.port}/api/docs/openapi.json`);
-      expect(res.status).toBe(200);
-      const json = (await res.json()) as { openapi: string };
-      expect(json.openapi).toMatch(/^3\./);
-    } finally {
-      await new Promise<void>((resolve, reject) =>
-        stagingServer.close((err) => (err ? reject(err) : resolve())),
-      );
+  it("rejects ENABLE_API_DOCS=true in production (issue #558)", async () => {
+    const { parseConfig } = await import("../lib/configSchema");
+    const env: Record<string, string> = {
+      NODE_ENV: "production",
+      DATABASE_URL: "postgresql://user:pass@db.example.com:5432/freelance",
+      JWT_SECRET: "Pr0d-S3cret-Value-With-Plenty-Of-Variety-9xQ!",
+      SOROBAN_RPC_URL: "https://soroban-testnet.stellar.org",
+      FRONTEND_URL: "https://app.example.com",
+      CORS_ORIGIN: "https://app.example.com",
+      METRICS_TOKEN: "metrics-production-token-1234567890",
+      ESCROW_CONTRACT_ID: "CALNRFGMUI7MLNLWO445U2BSDENF6DENURHXXFFRT6PV5GSOQX7GZGP7",
+      DISPUTE_CONTRACT_ID: "CB24TF5GPP7EA6VWK4KZWBHHSY6FWNV3DKOGSZSDK347EODGGNPN7IMF",
+      REPUTATION_CONTRACT_ID: "CA5GXR4LVH5DYGB2RZDFAM3VNJW6LQ5EKUKURSLZBJGAH7LFJAOHKSET",
+      XLM_CONTRACT_ID: "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+      ENABLE_API_DOCS: "true",
+    };
+    const result = parseConfig(env);
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.errors.some((error) => error.path === "ENABLE_API_DOCS")).toBe(true);
     }
   });
 });

@@ -64,6 +64,7 @@ import { submitSchema } from "./routes/reputation";
 import { sendMessageSchema } from "./routes/messages";
 import { verifyJobSchema } from "./routes/jobs";
 import { createWebhookSchema } from "./routes/webhooks";
+import { apiTimingSchema, webVitalSchema } from "./routes/telemetry";
 
 // Patches `z` so schemas can be annotated/registered. Called once, before any
 // schema below is registered.
@@ -1578,6 +1579,38 @@ registry.registerPath({
 });
 
 // ---------------------------------------------------------------------------
+// Telemetry (issue #560)
+// ---------------------------------------------------------------------------
+
+registry.registerPath({
+  method: "post",
+  path: "/api/telemetry/web-vitals",
+  tags: ["Telemetry"],
+  summary: "Record a sampled, privacy-safe browser Web Vital",
+  request: {
+    body: { content: { "application/json": { schema: webVitalSchema } } },
+  },
+  responses: {
+    204: { description: "Vital accepted (no body)" },
+    400: errors[400],
+  },
+});
+
+registry.registerPath({
+  method: "post",
+  path: "/api/telemetry/api-timing",
+  tags: ["Telemetry"],
+  summary: "Record sampled browser-observed API request timing",
+  request: {
+    body: { content: { "application/json": { schema: apiTimingSchema } } },
+  },
+  responses: {
+    204: { description: "Timing accepted (no body)" },
+    400: errors[400],
+  },
+});
+
+// ---------------------------------------------------------------------------
 // Document
 // ---------------------------------------------------------------------------
 
@@ -1606,5 +1639,6 @@ export const openApiDocument = new OpenApiGeneratorV3(registry.definitions).gene
     { name: "Reputation", description: "On-chain ratings and aggregates" },
     { name: "Messages", description: "Job-scoped conversation between the two participants" },
     { name: "Webhooks", description: "Event delivery subscriptions for external integrations" },
+    { name: "Telemetry", description: "Privacy-safe browser performance beacons" },
   ],
 });
