@@ -589,6 +589,9 @@ fn set_escrow_contract_updates_the_trusted_contract() {
     let rep = ReputationContractClient::new(&env, &reputation);
     rep.init(&admin, &unavailable_escrow);
     rep.set_escrow_contract(&escrow);
+    env.ledger()
+        .set_timestamp(1_000 + crate::ESCROW_CONTRACT_TIMELOCK_SECONDS);
+    rep.apply_escrow_contract();
 
     rep.submit(&client, &freelancer, &0, &5);
     assert_eq!(rep.get_aggregate(&freelancer).total_score, 5_000);

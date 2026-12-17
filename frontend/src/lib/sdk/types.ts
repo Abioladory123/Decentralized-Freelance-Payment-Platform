@@ -131,6 +131,7 @@ export enum EscrowErrorCode {
   DisputeLimitReached = 24,
   InvalidDisputeBond = 25,
   NoDisputeBond = 26,
+  UnsupportedToken = 27,
 }
 
 export enum DisputeErrorCode {
@@ -165,4 +166,7 @@ export enum ReputationErrorCode {
   Unauthorized = 8,
   InvalidRatee = 9,
   Overflow = 10,
+  InvalidEscrowContract = 12,
+  NoPendingEscrowContract = 13,
+  EscrowContractTimelockActive = 14,
 }

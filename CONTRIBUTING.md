@@ -174,6 +174,7 @@ Details of the dispute panel and timelock are in
 | escrow | `reclaim_expired(escrow_id)` | client-only refund of the unreleased remainder after expiry; earlier releases are not clawed back |
 | escrow | `reclaim_milestone(escrow_id, milestone_index)` | client-only refund of one overdue milestone's unreleased remainder once that milestone's own `deadline` passes; closes the escrow as `Refunded` when nothing is left outstanding |
 | escrow | `reclaim_after_dispute_timeout(escrow_id)` | client refund from `Disputed` once the dispute deadline passes |
+| escrow | `claim_stalled_dispute(escrow_id)` | freelancer only; 7 days after the dispute deadline, splits the held funds equally |
 | escrow | `get(escrow_id)` / `dispute_contract()` / `dispute_deadline(escrow_id)` / `dispute_bond()` / `max_active_disputes()` / `active_dispute_count(address)` / `get_dispute_bond(escrow_id)` | views |
 | dispute | `init(arbitrators, threshold)` | one-time; unique panel addresses, valid threshold, every panel member authorizes |
 | dispute | `raise(escrow_id, escrow_contract, raised_by, reason)` | verifies escrow is Disputed and caller is a party |

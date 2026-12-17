@@ -86,3 +86,12 @@ Windows contributors have two turnkey options:
 cargo fmt --all -- --check
 cargo clippy --all-targets -- -D warnings
 ```
+
+## Token assumptions
+
+The escrow supports tokens that move exactly the requested amount. `fund`
+compares its balance before and after the transfer and fails with
+`UnsupportedToken` for fee-on-transfer behaviour. Rebasing tokens are not
+supported, since balances can change after funding. A failing or reentrant
+transfer reverts the whole call. These cases are covered in
+`escrow/src/hardening_test.rs`, which CI runs with `cargo test`.

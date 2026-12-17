@@ -828,6 +828,7 @@ export function startDeadLetterRetryWorker(options?: {
  */
 export const EVENT_TOPIC_FIELDS: Record<string, string[]> = {
   milestone_released: ["escrow_id"],
+  milestone_settled: ["escrow_id"],
   milestone_reclaimed: ["escrow_id"],
   milestone_refunded: ["escrow_id"],
   cancelled: ["escrow_id"],
@@ -852,6 +853,9 @@ export const EVENT_TOPIC_FIELDS: Record<string, string[]> = {
   dispute_contract_updated: ["admin"],
   dispute_contract_proposed: ["admin"],
   dispute_contract_cancelled: ["admin"],
+  escrow_contract_proposed: ["admin"],
+  escrow_contract_updated: ["admin"],
+  escrow_contract_cancelled: ["admin"],
 };
 
 /**
