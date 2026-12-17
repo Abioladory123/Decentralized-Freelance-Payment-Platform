@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  CANONICAL_TESTNET_USDC_CONTRACT_ID,
+  CANONICAL_TESTNET_XLM_CONTRACT_ID,
+  configuredContractId,
   formatAmount,
   fromBaseUnits,
   getAsset,

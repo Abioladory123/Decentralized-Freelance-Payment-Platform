@@ -14,14 +14,19 @@
  * Events handled (see docs/EVENTS.md):
  *   escrow     — created, funded, milestones_updated, milestone_released,
  *                milestone_reclaimed, cancelled, dispute_opened, resolved,
- *                refunded, dispute_contract_updated (recognized; no job state
- *                to update)
- *   dispute    — raised, approved, dispute_resolved
+ *                refunded, dispute_bond_updated, dispute_limit_updated,
+ *                dispute_bond_refunded, dispute_bond_forfeited,
+ *                dispute_contract_updated, dispute_contract_proposed,
+ *                dispute_contract_cancelled, code_updated (chain history/
+ *                config audit; no job state update where not applicable)
+ *   dispute    — raised, approved, dispute_resolved, threshold_updated,
+ *                arbitrator_added, arbitrator_removed, code_updated
  *   reputation — rated
  *
- * Almost every event carries its `escrow_id` in `topic[1]` rather than in the
- * data map; `decodeEventFields` merges the two so a handler always sees it (see
- * the doc comment on its `EVENT_TOPIC_FIELDS`).
+ * Most events carry their `escrow_id` in `topic[1]`; exceptions are
+ * `created`/`funded` (client topic, escrow_id in data), `approved` (dispute_id
+ * topic) and admin config events (admin topic). `decodeEventFields` merges the
+ * two so handlers always see the topic field (see `EVENT_TOPIC_FIELDS`).
  *
  * Dispute record semantics (see docs/DISPUTES.md):
  *   - `dispute_opened` only marks the job DISPUTED. There is no Dispute row yet:
@@ -827,17 +832,21 @@ export const EVENT_TOPIC_FIELDS: Record<string, string[]> = {
   cancelled: ["escrow_id"],
   milestones_updated: ["escrow_id"],
   dispute_opened: ["escrow_id"],
+  dispute_bond_refunded: ["escrow_id"],
+  dispute_bond_forfeited: ["escrow_id"],
   resolved: ["escrow_id"],
   refunded: ["escrow_id"],
   raised: ["escrow_id"],
   dispute_resolved: ["escrow_id"],
   approved: ["dispute_id"],
   rated: ["escrow_id"],
-  // Admin config events carry the signing admin in topic[1] (#501).
+  // Admin config events carry the signing admin in topic[1] (#501 / B2-20).
   threshold_updated: ["admin"],
   arbitrator_added: ["admin"],
   arbitrator_removed: ["admin"],
   code_updated: ["admin"],
+  dispute_bond_updated: ["admin"],
+  dispute_limit_updated: ["admin"],
   dispute_contract_updated: ["admin"],
   dispute_contract_proposed: ["admin"],
   dispute_contract_cancelled: ["admin"],

@@ -41,6 +41,17 @@ const contractId = z
     message: "must be a valid Stellar contract strkey (C...)",
   });
 
+const assetSymbol = z.preprocess(
+  (value) => {
+    if (typeof value === "string") {
+      const normalized = value.trim().toUpperCase();
+      return normalized === "" ? undefined : normalized;
+    }
+    return value;
+  },
+  z.enum(["USDC", "XLM"]).default("USDC"),
+);
+
 const optionalHttpUrl = z.preprocess(
   (value) => (value === "" ? undefined : value),
   z.string().url().optional(),
@@ -65,6 +76,7 @@ const baseSchema = z.object({
   REPUTATION_CONTRACT_ID: contractId,
   USDC_CONTRACT_ID: contractId,
   XLM_CONTRACT_ID: contractId,
+  DEFAULT_ASSET: assetSymbol,
   INDEXER_POLL_INTERVAL_MS: z.coerce.number().int().positive().default(5000),
   AUTH_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(60_000),
   AUTH_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(10),
@@ -163,6 +175,37 @@ const baseSchema = z.object({
     );
   }
 
+  // Contract ids must be distinct and the default payment asset must have a
+  // configured SAC contract in every environment. Otherwise a fresh setup can
+  // start "successfully" while job creation/build defaults point at an asset
+  // with no token contract (issue #552).
+  const contractFields: Array<[string, string]> = [
+    ["ESCROW_CONTRACT_ID", env.ESCROW_CONTRACT_ID],
+    ["DISPUTE_CONTRACT_ID", env.DISPUTE_CONTRACT_ID],
+    ["REPUTATION_CONTRACT_ID", env.REPUTATION_CONTRACT_ID],
+    ["USDC_CONTRACT_ID", env.USDC_CONTRACT_ID],
+    ["XLM_CONTRACT_ID", env.XLM_CONTRACT_ID],
+  ];
+  const seenContracts = new Map<string, string>();
+  for (const [field, value] of contractFields) {
+    if (!value) continue;
+    const previous = seenContracts.get(value);
+    if (previous) {
+      issue([field], `must be distinct from ${previous}; both are ${value}`);
+    } else {
+      seenContracts.set(value, field);
+    }
+  }
+
+  const defaultAssetContractField =
+    env.DEFAULT_ASSET === "USDC" ? "USDC_CONTRACT_ID" : "XLM_CONTRACT_ID";
+  if (!env[defaultAssetContractField]) {
+    issue(
+      [defaultAssetContractField],
+      `is required because DEFAULT_ASSET=${env.DEFAULT_ASSET}; configure the ${env.DEFAULT_ASSET} SAC contract or set DEFAULT_ASSET to a configured asset`,
+    );
+  }
+
   if (!isProduction) return;
 
   // --- Production-only fail-fast hardening -------------------------------
@@ -216,35 +259,13 @@ const baseSchema = z.object({
     }
   }
 
-  // Contract ids must be distinct in production.
-  const contractFields: Array<[string, string]> = [
-    ["ESCROW_CONTRACT_ID", env.ESCROW_CONTRACT_ID],
-    ["DISPUTE_CONTRACT_ID", env.DISPUTE_CONTRACT_ID],
-    ["REPUTATION_CONTRACT_ID", env.REPUTATION_CONTRACT_ID],
-    ["USDC_CONTRACT_ID", env.USDC_CONTRACT_ID],
-    ["XLM_CONTRACT_ID", env.XLM_CONTRACT_ID],
-  ];
-  const seen = new Map<string, string>();
-  for (const [field, value] of contractFields) {
-    if (!value) continue;
-    const previous = seen.get(value);
-    if (previous) {
-      issue([field], `must be distinct from ${previous}; both are ${value}`);
-    } else {
-      seen.set(value, field);
-    }
-  }
-
-  // Critical contract and asset pointers.
+  // Critical contract pointers.
   for (const field of [
     "ESCROW_CONTRACT_ID",
     "DISPUTE_CONTRACT_ID",
     "REPUTATION_CONTRACT_ID",
   ] as const) {
     if (!env[field]) issue([field], "is required in production");
-  }
-  if (!env.USDC_CONTRACT_ID && !env.XLM_CONTRACT_ID) {
-    issue(["USDC_CONTRACT_ID"], "set USDC_CONTRACT_ID or XLM_CONTRACT_ID in production");
   }
 
   // Admin/arbitrator allowlists must not contain malformed addresses.

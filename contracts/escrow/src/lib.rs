@@ -1262,6 +1262,14 @@ impl EscrowContract {
         Self::load_dispute_deadline(&env, escrow_id).ok_or(EscrowError::NotFound)
     }
 
+    /// Read the configured admin address (view).
+    pub fn get_admin(env: Env) -> Result<Address, EscrowError> {
+        env.storage()
+            .instance()
+            .get(&DataKey::Admin)
+            .ok_or(EscrowError::NotInitialized)
+    }
+
     /// Read the configured dispute contract (view).
     pub fn dispute_contract(env: Env) -> Result<Address, EscrowError> {
         env.storage()

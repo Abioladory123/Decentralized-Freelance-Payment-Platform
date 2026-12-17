@@ -40,26 +40,42 @@ cd frontend && vercel deploy --prod
 rustup target add wasm32v1-none
 stellar keys generate deployer --network testnet --fund
 
-XLM_CONTRACT_ID=CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC \
-  scripts/deploy_testnet.sh
+# Uses the pinned testnet network and canonical testnet assets (USDC default).
+scripts/deploy_testnet.sh
 ```
 
 This builds the Wasm, deploys escrow/dispute/reputation, initializes them
 (`escrow.init(admin, dispute)`,
 `dispute.init(admin, arbitrators=[admin], threshold=1)`,
-`reputation.init(admin, escrow)`), and writes:
+`reputation.init(admin, escrow)`), configures and reads back on-chain state,
+and atomically writes:
 
-- `deployments/testnet.json` — the machine-readable record (the source of truth)
+- `deployments/testnet.json` — the machine-readable schema-v2 record and
+  deployment evidence (the source of truth): source commit/dirty state,
+  toolchain and soroban-sdk version, wasm paths and SHA-256 hashes, deployed
+  ids, deploy/init/configure transaction hashes and ledgers, full contract
+  configuration, and canonical asset metadata.
 - `frontend/.env` — the same ids as `VITE_*` vars (the previous file is backed up
   to `frontend/.env.bak`; set `KEEP_FRONTEND_ENV=1` to opt out)
 - `backend/.env.contracts` — `ESCROW_/DISPUTE_/REPUTATION_CONTRACT_ID` (plus the
-  XLM/USDC ids and `ARBITRATOR_ADDRESSES`) for the API
+  canonical USDC/XLM ids, `DEFAULT_ASSET=USDC` and `ARBITRATOR_ADDRESSES`) for
+  the API
 
-It also prints a **redeploy checklist**: the exact values to paste into the
-Render dashboard, because [`../render.yaml`](../render.yaml) no longer hardcodes
-contract ids. Updating only the frontend is what leaves the deployed backend
-indexing the superseded contracts (issue #91) — see
-[Redeploying the contracts](#redeploying-the-contracts).
+The script refuses custom asset overrides unless `ALLOW_CUSTOM_ASSETS=1`; a
+fresh testnet deploy therefore uses the canonical USDC SAC (and records the
+canonical XLM SAC as the alternative). It also prints a **redeploy checklist**
+and explorer links: the exact values to paste into the Render dashboard, because
+[`../render.yaml`](../render.yaml) no longer hardcodes contract ids. Updating
+only the frontend is what leaves the deployed backend indexing the superseded
+contracts (issue #91) — see [Redeploying the contracts](#redeploying-the-contracts).
+
+Verify the manifest and evidence offline before using the deployment:
+
+```bash
+node scripts/verify_deployment.mjs --manifest deployments/testnet.json
+node scripts/verify_deployment.mjs \
+  --manifest deployments/testnet.example.json --profile testnet --require-evidence
+```
 
 Verify with an end-to-end run before touching the frontend:
 
@@ -101,8 +117,8 @@ inlines them at build time, so **changing any of them requires a redeploy**:
 | `VITE_ESCROW_CONTRACT_ID` | from `deployments/testnet.json` |
 | `VITE_DISPUTE_CONTRACT_ID` | from `deployments/testnet.json` |
 | `VITE_REPUTATION_CONTRACT_ID` | from `deployments/testnet.json` |
-| `VITE_XLM_CONTRACT_ID` | `CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC` |
-| `VITE_USDC_CONTRACT_ID` | empty until a USDC SAC is configured |
+| `VITE_XLM_CONTRACT_ID` | canonical testnet XLM SAC `CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC` (optional; used for XLM profile) |
+| `VITE_USDC_CONTRACT_ID` | canonical testnet USDC SAC `CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA` (default asset; an explicit empty string disables the asset instead of falling back) |
 | `VITE_API_URL` | the backend origin from step 3, e.g. `https://api.example.com` |
 | `VITE_READONLY_SOURCE` | optional — see *Read-only source* below; leave empty in the normal case |
 
@@ -135,9 +151,10 @@ stellar keys address readonly   # put this G... value in VITE_READONLY_SOURCE
 
 The same set (plus the optional `VITE_READONLY_SOURCE`) applies to the
 **containerised** frontend. `frontend/Dockerfile` declares every one of these as
-a build arg — `VITE_API_URL` and `VITE_XLM_CONTRACT_ID` included — and
-`docker-compose.yml` forwards each from the shell, so a container can be pointed
-at a non-local API and can offer XLM:
+a build arg — `VITE_API_URL`, `VITE_USDC_CONTRACT_ID` and `VITE_XLM_CONTRACT_ID`
+included — and `docker-compose.yml` forwards each from the shell with the
+canonical testnet assets as defaults, so a container can be pointed at a
+non-local API and offer USDC (default) and XLM:
 
 ```bash
 VITE_API_URL=https://api.example.com docker compose up --build
@@ -195,14 +212,16 @@ Build is `backend/Dockerfile`; it executes `node dist/server.js`. Attach a Postg
 | `STELLAR_NETWORK` | `testnet` |
 | `SOROBAN_RPC_URL` | `https://soroban-testnet.stellar.org` |
 | `ESCROW_CONTRACT_ID` / `DISPUTE_CONTRACT_ID` / `REPUTATION_CONTRACT_ID` | from `deployments/testnet.json`. `render.yaml` does **not** set these — put them in the dashboard. Without them the indexer logs "No contract IDs configured" and does nothing; when they no longer match the record the API logs `[config] Contract IDs do not match the latest deploy` |
-| `XLM_CONTRACT_ID` | the testnet XLM SAC (stable across contract deploys, so it is committed in `render.yaml`) |
+| `USDC_CONTRACT_ID` | canonical testnet USDC SAC; committed in `render.yaml` (stable across contract deploys). Required when `DEFAULT_ASSET=USDC` |
+| `XLM_CONTRACT_ID` | canonical testnet XLM SAC; committed in `render.yaml`. Required when `DEFAULT_ASSET=XLM` |
+| `DEFAULT_ASSET` | asset used when a job creation request omits `asset` (`USDC` by default; `XLM` for an XLM-only local profile). Startup fails if the default asset has no contract id |
 | `ARBITRATOR_ADDRESSES` | comma-separated panel addresses allowed to call `POST /api/disputes/:id/resolve`. Set it alongside the contract ids; empty **disables** the route (it fails closed) |
 | `DEPLOYMENTS_FILE` | optional path to the deploy record for the startup freshness check; defaults to `deployments/testnet.json` |
 | `CORS_ORIGIN` | explicit `https://` origin(s), e.g. `https://your-app.vercel.app`. Required in production: empty, `*`, `http://` or localhost stops the backend at startup |
 | `METRICS_TOKEN` or `METRICS_USER` + `METRICS_PASSWORD` | **required in production** to protect `/metrics`; the endpoint fails closed (HTTP 401/503) if unset. Credentials are accepted **only** via the `Authorization` header (`Bearer <token>` or HTTP Basic) — query-string tokens such as `?token=` are rejected and never logged. Comparisons use constant-time digest checks. For local development only, set `METRICS_ALLOW_UNAUTHENTICATED=true` to explicitly opt in to an unauthenticated `/metrics`; this flag is ignored in production |
 =======
 | `FRONTEND_URL` | `https://` origin used in email links (no localhost in production) |
-| `USDC_CONTRACT_ID` / `XLM_CONTRACT_ID` | at least one valid asset contract ID is required in production; all configured contract IDs must be distinct valid `C...` strkeys |
+| `DEFAULT_ASSET` / asset ids | the default asset must have a valid `C...` contract id in every environment (production included); all configured contract IDs (contracts + assets) must be distinct valid strkeys. The API rejects creating a job with an unconfigured asset with HTTP 400 and the missing env key |
 | `ALERT_WEBHOOK_URL` | optional `https://` webhook for indexer and SLO alerts |
 | `WEBHOOK_ALLOW_HTTP` | development-only opt-in that permits plain `http://` webhook targets (default `false`; ignored in production) |
 | `WEBHOOK_ALLOWED_HOSTS` | optional comma-separated allowlist of additional webhook hostnames; private/loopback/link-local/metadata targets remain blocked |
@@ -217,10 +236,13 @@ Build is `backend/Dockerfile`; it executes `node dist/server.js`. Attach a Postg
 
 Run `cd backend && npm run preflight` before starting a deployment (add
 `-- --on-chain` to verify contract pointers), and run
-`node scripts/preflight.mjs --env-file backend/.env.contracts --deployments deployments/testnet.json --require-network testnet`
-after a contract deploy. Production startup refuses stale contract IDs,
-on-chain drift, missing contract/asset IDs, `ENABLE_API_DOCS=true`, insecure
-URLs/secrets and unauthenticated metrics, printing every problem at once.
+`node scripts/preflight.mjs --env-file backend/.env.contracts --deployments deployments/testnet.json --require-network testnet --profile testnet`
+after a contract deploy (`--profile local` for a local/custom profile).
+Production startup refuses stale contract IDs, on-chain drift, a default asset
+without a contract id, mismatched SAC metadata, `ENABLE_API_DOCS=true`,
+insecure URLs/secrets and unauthenticated metrics, printing every problem at
+once. Backend startup also verifies on-chain contract configuration and asset
+metadata (symbol/decimals) when Soroban RPC is reachable.
 
 Any managed Postgres works. [Tiger Cloud](https://www.tigerdata.com/cloud) has a
 free tier (two services, 750 MB each) and speaks plain PostgreSQL, so Prisma
@@ -285,31 +307,50 @@ Webhook subscriptions (`POST /api/webhooks`) and the delivery worker
 
 ### Health and sanity checks after deploying
 
-The API now exposes two endpoints:
+`/health` and `/ready` run the same checks; `/health` is the
+liveness/container probe and `/ready` is intended for orchestrator traffic
+gating. Status semantics (always inspect the JSON body — a 200 can be degraded):
 
-1. **GET /health** – Lightweight liveness probe for the container orchestration.
-   - Probes PostgreSQL connectivity with `SELECT 1`.
-   - Probes the indexer cursor: must have advanced beyond ledger 0.
-   - Returns **200** `{ status: "ok", db: true, indexer: true }` when both are healthy.
-   - Returns **503** `{ status: "unhealthy", db: false/indexer: false }` when either dependency is down.
-   - Returns **200** `{ status: "degraded", db: true, indexer: false, message: "..." }` when the indexer has not advanced recently (stale cursor).
+- **503 `unhealthy`** `{ status: "unhealthy", db, indexer, rpc, ... }` when
+  PostgreSQL is unreachable or the in-process indexer loop is not running.
+- **503 `degraded`** when Soroban RPC is unreachable, or when a configured read
+  replica is disconnected / past `REPLICA_LAG_THRESHOLD_MS`.
+- **200 `degraded`** `{ indexer: false, message: "Indexer has not advanced recently" }`
+  when the indexer cursor is stale and has not advanced recently.
+- **200 `degraded`** `{ indexer: true }` when the indexer loop is alive but
+  reconciliation is degraded/stale/failed (diagnostic fields explain which).
+- **200 `ok`** with `{ status: "ok", db: true, indexer: true, rpc: true }` when
+  healthy (plus optional `replication` / `reconciliation` details).
 
-2. **GET /ready** – Readiness check for monitoring / platform flow control.
-   - Same checks as `/health` but intended for orchestrators to gate traffic.
-   - Platforms (Render, Railway, Fly) should use this as the `healthCheckPath` or `readinessProbe`.
-   - Returns **200** when fully ready, **503** when any dependency is unhealthy.
+Production has no Swagger/OpenAPI docs: `/api/docs` and
+`/api/docs/openapi.json` return 404 (and `ENABLE_API_DOCS=true` is rejected at
+startup). Staging/local expose them unless explicitly configured otherwise.
+The smoke test below encodes that environment expectation.
 
 #### After deploying, verify:
 
 ```bash
-# Liveness – container orchestration knows if API is functional
+# Liveness – inspect status AND body
 curl -fsS "$API_URL/health"
-# {"status":"ok","db":true,"indexer":true}
+# {"status":"ok","db":true,"indexer":true,"rpc":true}
 
 # Readiness – platform should use this to decide whether to route traffic
 curl -fsS "$API_URL/ready"
-# {"status":"ok","db":true,"indexer":true}
+
+# Full environment-aware smoke suite (health/readiness, docs expectation,
+# public listings, manifest/env contract checks, economics read, SEP-53 auth,
+# report-only build routes, CORS/security headers, exit criteria 0/1/2)
+./scripts/smoke_test.sh --env production --url "$API_URL" \
+  --cors https://your-app.vercel.app --manifest deployments/testnet.json
 ```
+
+`smoke_test.sh` exits `0` only when all required checks pass (1 = failure,
+2 = usage/config error); stale indexer, 503 health, RPC failure, docs mismatch,
+auth failure, missing contract config or failed contract read fail the run.
+Pass `--on-chain` to also simulate read-only Soroban getters over RPC and
+`--require-evidence` to require complete deployment evidence. It never prints
+tokens, signatures, nonces, secret keys or env-file values. See the script's
+`--help` for profile defaults and all options.
 
 Then indexer progress — the cursor should be advancing past 0:
 

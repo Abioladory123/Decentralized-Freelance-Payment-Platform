@@ -381,9 +381,10 @@ usersRouter.get("/:address/transactions", async (req, res, next) => {
 // `REMINDER_HORIZON_HOURS`). Derived on read rather than stored, so a reminder
 // cannot go stale and a released milestone stops reminding immediately.
 //
-// Email delivery is not implemented — `User` has no email address — so this is
-// the only channel; `/api/users/:address/reminders` is where a mailer would
-// read from (see lib/reminders.ts).
+// Reminder email delivery is not wired yet (transactional emails use the
+// verified `User.email` + opt-in preferences via lib/notifications.ts), so this
+// endpoint is the only channel; `/api/users/:address/reminders` is where a
+// reminder mailer would read from (see lib/reminders.ts).
 usersRouter.get("/:address/reminders", async (req, res, next) => {
   try {
     const address = req.params.address;

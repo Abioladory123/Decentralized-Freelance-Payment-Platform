@@ -179,9 +179,15 @@ EOF
    - `REPUTATION_CONTRACT_ID=$REPUTATION_ID`
    - `USDC_CONTRACT_ID=CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75`
    - `XLM_CONTRACT_ID=CAS3J7GYLGXMF6TDJBBYYSE3HQ6BBSMLNUQ34T6TZMYMW2SLH34XYZDO`
+   - `DEFAULT_ASSET=USDC` (the default asset must have its contract id set; startup fails otherwise)
    - `ARBITRATOR_ADDRESSES=$ARB_1,$ARB_2,$ARB_3`
    - `CORS_ORIGIN=https://app.yourdomain.com`
    - `TRUST_PROXY=1`
+   - `METRICS_TOKEN=<random secret>` (production refuses to start without protected `/metrics`)
+   - Do **not** set `ENABLE_API_DOCS=true` in production; startup rejects it and
+     `/api/docs` / `/api/docs/openapi.json` return 404.
+   Run `cd backend && npm run preflight -- --on-chain` (or
+   `node scripts/preflight.mjs --env-file <file> --deployments deployments/mainnet.json --require-network mainnet --profile testnet` for testnet) before starting.
 3. **Start Container:**
    Verify container boots with PID 1 `tini` init process and logs contract configuration freshness confirmation.
 
@@ -204,19 +210,51 @@ EOF
 
 ## 6. Automated Post-Deployment Smoke Testing
 
-Run the automated smoke test suite against the live deployment to confirm health, contract bytecode matches, CORS rules, and API endpoints:
+Run the environment-aware smoke suite against the live deployment. It is
+non-destructive and report-only: it reads state, authenticates with an
+ephemeral SEP-53 keypair, and validates build routes with nonexistent job ids
+so no transaction is submitted or row mutated. Tokens, signatures, nonces,
+secret keys and env-file values are never printed.
 
 ```bash
-# Execute against live deployment
-./scripts/smoke_test.sh --url https://api.yourdomain.com --cors https://app.yourdomain.com
+# Production profile: expects docs disabled (404), strict CORS, requires manifest/env
+./scripts/smoke_test.sh --env production --url https://api.yourdomain.com \
+  --cors https://app.yourdomain.com --manifest deployments/mainnet.json \
+  --env-file backend/.env.production
+
+# Local/staging profiles default to testing docs enabled.
+./scripts/smoke_test.sh --env local --url http://localhost:3000
+./scripts/smoke_test.sh --env staging --url https://api.staging.example \
+  --cors https://app.staging.example --manifest deployments/testnet.json
 ```
 
+Options: `--env local|staging|production`, `--url`, `--cors`, `--manifest`,
+`--env-file`, `--expect-docs` / `--expect-no-docs`, `--on-chain` (read-only
+Soroban getter simulation), `--require-evidence`, `--allow-degraded`,
+`--skip-auth`, `--skip-contracts`, `--skip-builds`, `--timeout`.
+
 The smoke test validates:
-- `GET /health` answers HTTP 200 with `{ status: "ok", db: true, indexer: true }`.
-- Event indexer cursor is actively processing recent ledgers.
-- Contract configuration sync verification reports no drift between environment and on-chain views.
-- Strict CORS origin enforcement and preflight `OPTIONS` headers.
-- Public taxonomies (`GET /api/jobs/tags`) and Swagger OpenAPI docs are accessible.
+- `GET /health` and `GET /ready`: 200 `ok` with `db`, `indexer`, `rpc`; 503
+  unhealthy/degraded and 200 degraded (stale indexer) fail unless explicitly
+  diagnosed; indexer cursor freshness, replication and reconciliation
+  diagnostics are surfaced. `--allow-degraded` only tolerates reconciliation
+  degradation, never a stale indexer or 503.
+- Docs exposure matches the environment: OpenAPI/Swagger 200 in local/staging,
+  404 in production.
+- Public marketplace endpoints: job tags, jobs listing, freelancers directory.
+- Contract configuration: offline manifest verification and env preflight,
+  `GET /api/disputes/economics` read, and optional on-chain pointer/config and
+  SAC symbol/decimals getters.
+- SEP-53 auth: challenge nonce (`Cache-Control: no-store`), signature exchange
+  for a bearer token, `401` on `/api/users/me` without credentials and `200` with
+  the bearer token, then report-only escrow/dispute build route validation
+  (valid payload for a nonexistent job stops at `404`).
+- Strict CORS allowlist (allowed and disallowed origins), `OPTIONS` preflight,
+  Helmet `X-Content-Type-Options: nosniff`, and rate-limit headers.
+- Exit criteria: `0` all required checks passed; `1` any required check failed
+  (including stale indexer, 503 health, RPC failure, docs mismatch, auth
+  failure, missing contract config or failed contract read); `2` usage/config
+  error. Skips are reported separately. See `scripts/smoke_test.sh --help`.
 
 ---
 

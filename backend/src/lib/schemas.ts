@@ -7,6 +7,7 @@
  */
 
 import { z } from "zod";
+import { config } from "../config";
 import { MAX_DELIVERABLE_DATA_URL_LENGTH, sanitizeDeliverable } from "./sanitizer";
 import { JobStatus } from "@prisma/client";
 import { isSkillTag, MAX_JOB_TAGS, SKILL_TAG_SLUGS } from "./tags";
@@ -289,8 +290,11 @@ export const createJobSchema = z.object({
   description: z.string().min(10).max(MAX_JOB_DESCRIPTION_LENGTH),
   milestones: z.array(milestoneSchema).min(1),
   expiresAt: z.string().datetime().optional(),
-  /** Asset symbol the job pays in; must be in the registry. Defaults to USDC. */
-  asset: z.string().default("USDC"),
+  /**
+   * Asset symbol the job pays in; must be in the registry. Defaults to the
+   * deployment's configured DEFAULT_ASSET (USDC unless explicitly overridden).
+   */
+  asset: z.string().default(config.DEFAULT_ASSET),
   /** Curated skill tags describing the work (issue #70). */
   tags: jobTagsSchema,
 });

@@ -287,6 +287,12 @@ jobsRouter.post("/", requireAuth, idempotency(), validate(createJobSchema), asyn
       if (err instanceof UnknownAssetError) throw new AppError(400, err.message);
       throw err;
     }
+    if (!config[assetInfo.configKey]) {
+      throw new AppError(
+        400,
+        `No contract configured for asset ${assetInfo.symbol} (${assetInfo.configKey} is empty). Configure the ${assetInfo.symbol} SAC contract or choose a configured asset.`,
+      );
+    }
 
     const client = await prisma.user.findUnique({
       where: { stellarAddress: res.locals.stellarAddress },
