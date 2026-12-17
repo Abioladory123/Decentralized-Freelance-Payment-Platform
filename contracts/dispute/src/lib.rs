@@ -570,6 +570,7 @@ impl DisputeContract {
         if dispute.status != DisputeStatus::Raised && dispute.status != DisputeStatus::UnderReview {
             return Err(DisputeError::InvalidStatus);
         }
+        Self::require_escrow_disputed(&env, &dispute)?;
 
         let key = DataKey::Approval(dispute_id, panel_version, arbitrator.clone());
         env.storage().persistent().set(
@@ -635,6 +636,7 @@ impl DisputeContract {
         if dispute.status != DisputeStatus::Raised && dispute.status != DisputeStatus::UnderReview {
             return Err(DisputeError::InvalidStatus);
         }
+        Self::require_escrow_disputed(&env, &dispute)?;
 
         // Count panel approvals that match the proposed split exactly.
         let mut approvals: u32 = 0;
@@ -688,10 +690,19 @@ impl DisputeContract {
         escrow_contract: Address,
         escrow_id: u64,
     ) -> Result<u64, DisputeError> {
-        env.storage()
-            .persistent()
-            .get(&DataKey::EscrowDispute(escrow_contract, escrow_id))
-            .ok_or(DisputeError::NotFound)
+        let key = DataKey::EscrowDispute(escrow_contract, escrow_id);
+        let id: Option<u64> = env.storage().persistent().get(&key);
+        match id {
+            Some(id) => {
+                // Refresh the lookup entry on read so a frequently queried
+                // dispute does not silently archive and reappear as NotFound.
+                env.storage()
+                    .persistent()
+                    .extend_ttl(&key, TTL_THRESHOLD, TTL_EXTEND_TO);
+                Ok(id)
+            }
+            None => Err(DisputeError::NotFound),
+        }
     }
 
     /// Read the arbitrator panel (view).
@@ -760,6 +771,19 @@ impl DisputeContract {
                 return Err(DisputeError::InvalidPanel);
             }
             unique.push_back(arbitrator);
+        }
+        Ok(())
+    }
+
+    /// The escrow can leave `Disputed` on its own (timeout refund), which makes
+    /// the dispute moot.
+    fn require_escrow_disputed(env: &Env, dispute: &DisputeData) -> Result<(), DisputeError> {
+        let escrow: EscrowData = EscrowClient::new(env, &dispute.escrow_contract)
+            .try_get(&dispute.escrow_id)
+            .map_err(|_| DisputeError::EscrowNotFound)?
+            .map_err(|_| DisputeError::EscrowNotFound)?;
+        if escrow.status != EscrowStatus::Disputed {
+            return Err(DisputeError::EscrowNotDisputed);
         }
         Ok(())
     }

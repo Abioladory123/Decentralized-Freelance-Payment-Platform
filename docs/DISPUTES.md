@@ -83,11 +83,12 @@ negative share, paused) does not change the status.
   admin's signature alone, so a member who lost their keys can still be replaced.
   `remove_arbitrator` refuses to shrink the panel below the threshold (lower it
   first). `dispute.set_threshold` changes only the threshold.
-  `escrow.set_dispute_timeout` changes the positive timeout for future disputes;
+  `escrow.set_dispute_timeout` changes the timeout (at most 365 days) for future disputes;
   already-open disputes keep their recorded deadlines.
 - **Timelock is a genuine escape hatch.** `reclaim_after_dispute_timeout` only
   fires after the deadline, only from `Disputed`, and moves the escrow to
-  `Refunded`. A late ruling then fails `escrow.resolve`'s status check, so funds
+  `Refunded`. `approve` and `arbitrate` then fail with `EscrowNotDisputed`, so
+  late votes are refused. A late ruling also fails `escrow.resolve`'s status check, so funds
   cannot be paid out twice.
 - **Panel reads fail closed.** Clients and the backend read `arbitrators()`,
   `threshold()`, and `panel_version()` directly from the dispute contract. A

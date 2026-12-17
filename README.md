@@ -72,7 +72,7 @@ Honest snapshot of what works today (see [`docs/TESTNET.md`](./docs/TESTNET.md) 
 | `escrow` contract | ✅ Complete — milestones (editable before funding, partial releases), expiry refunds, validated inputs, TTL, events |
 | `dispute` contract | ✅ Complete — verified raise, M-of-N arbitrator panel, resolution that calls back into escrow, dispute timelock |
 | `reputation` contract | ✅ Complete — escrow-verified 1–5 ratings, amount-weighted aggregates, per-escrow anti-spam (`docs/REPUTATION.md`) |
-| Contract tests | ✅ 209 tests: 206 unit tests (escrow 127, dispute 53, reputation 26) covering every state transition and failure path, plus 3 end-to-end tests in `contracts/dispute/tests/full_flow.rs` that drive escrow + dispute + reputation together |
+| Contract tests | ✅ 214 tests: 211 unit tests (escrow 128, dispute 55, reputation 28) covering every state transition and failure path, plus 3 end-to-end tests in `contracts/dispute/tests/full_flow.rs` that drive escrow + dispute + reputation together |
 | Backend tests | ✅ 910 tests |
 | Frontend tests | ✅ 662 tests (Vitest + Testing Library) — pages, components and lib helpers |
 | Testnet deployment | ✅ Deployed and initialized (ids in [`deployments/testnet.json`](./deployments/testnet.json)) |
@@ -132,7 +132,7 @@ state machine, cross-contract calls, and the backend's role — see
 | `apply_dispute_contract()` | Admin-only; step 2 — applies the pending dispute contract once the timelock has elapsed |
 | `cancel_dispute_contract_change()` | Admin-only; cancels a pending dispute-contract rotation |
 | `pending_dispute_contract()` | View: the pending dispute contract and its `effective_at`, if any |
-| `set_dispute_timeout(timeout_seconds)` | Admin-only; configures the positive timeout for future disputes (default: 7 days) |
+| `set_dispute_timeout(timeout_seconds)` | Admin-only; configures the timeout for future disputes, 1 second to 365 days (default: 7 days) |
 | `set_dispute_bond(bond_amount)` | Admin-only; sets the refundable dispute bond in token base units (0 disables; default 0) |
 | `set_max_active_disputes(limit)` | Admin-only; sets the per-address concurrent open-dispute limit (0 disables; default 5) |
 | `forfeit_dispute_bond(escrow_id, recipient)` | Admin-only; forfeits a `Disputed` escrow's refundable bond to `recipient` for a frivolous dispute |
@@ -155,8 +155,8 @@ state machine, cross-contract calls, and the backend's role — see
 |----------|---------|
 | `init(arbitrators, threshold)` | One-shot setup; validates a non-empty panel of unique addresses and `1 <= threshold <= len` |
 | `raise(escrow_id, escrow_contract, raised_by, reason)` | Records the dispute and returns its id; cross-checks that the escrow is `Disputed` and `raised_by` is a party |
-| `approve(dispute_id, arbitrator, client_share, freelancer_share)` | Panel-only vote on a split; rejects negative shares only — the sum must equal the funds held, enforced later by `escrow.resolve` |
-| `arbitrate(dispute_id, client_share, freelancer_share)` | Executes the split once approvals *for that exact split* reach the threshold; cross-calls `escrow.resolve` |
+| `approve(dispute_id, arbitrator, client_share, freelancer_share)` | Panel-only vote on a split while the escrow is still `Disputed`; rejects negative shares only — the sum must equal the funds held, enforced later by `escrow.resolve` |
+| `arbitrate(dispute_id, client_share, freelancer_share)` | Executes the split once approvals *for that exact split* reach the threshold, if the escrow is still `Disputed`; cross-calls `escrow.resolve` |
 | `set_threshold(threshold)` / `set_panel(arbitrators, threshold)` / `add_arbitrator(arbitrator)` / `remove_arbitrator(arbitrator)` | Admin-only panel management; `set_panel` and `remove_arbitrator` bump `panel_version()` |
 | `get(dispute_id)` / `dispute_for(escrow_contract, escrow_id)` / `arbitrators()` / `threshold()` / `panel_version()` | Read-only views |
 
@@ -166,6 +166,7 @@ state machine, cross-contract calls, and the backend's role — see
 |----------|---------|
 | `init(admin, escrow_contract)` | One-shot setup |
 | `set_escrow_contract(escrow_contract)` | Admin-only, for rotating the trusted escrow contract |
+| `set_code(new_wasm_hash)` | Admin-only; upgrades the contract bytecode in place, keeping ratings and aggregates |
 | `submit(rater, ratee, escrow_id, score)` | 1–5 rating for a `Completed` job, one per pair per job |
 | `get_aggregate(address)` | Amount-weighted `{ total_score, weight, count }` |
 | `get_rating(rater, escrow_id)` | A single rating |
@@ -515,7 +516,7 @@ SAC metadata and on-chain configuration drift also stop startup.
 ## Testing
 
 ```bash
-# Contracts — 209 tests (206 unit + 3 integration)
+# Contracts — 214 tests (211 unit + 3 integration)
 cd contracts
 cargo fmt --all -- --check
 cargo clippy --all-targets -- -D warnings

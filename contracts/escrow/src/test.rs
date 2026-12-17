@@ -1755,6 +1755,27 @@ fn zero_dispute_timeout_is_rejected() {
 }
 
 #[test]
+fn dispute_timeout_is_capped_at_the_maximum_escrow_duration() {
+    let f = fixture();
+    let admin = Address::generate(&f.env);
+    let dispute = Address::generate(&f.env);
+    init_escrow(&f, &admin, &dispute);
+
+    let res = f
+        .c()
+        .try_set_dispute_timeout(&(MAX_ESCROW_DURATION_SECONDS + 1));
+    assert!(matches!(res, Err(Ok(EscrowError::InvalidDisputeTimeout))));
+
+    f.c().set_dispute_timeout(&MAX_ESCROW_DURATION_SECONDS);
+    let id = f.funded(&[1_000]);
+    f.c().open_dispute(&id, &f.client);
+    assert_eq!(
+        f.c().dispute_deadline(&id),
+        1_000 + MAX_ESCROW_DURATION_SECONDS
+    );
+}
+
+#[test]
 fn set_dispute_timeout_before_init_is_rejected() {
     let f = fixture();
     let res = f.c().try_set_dispute_timeout(&120);

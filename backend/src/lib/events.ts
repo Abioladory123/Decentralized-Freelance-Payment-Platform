@@ -34,6 +34,7 @@ export const KNOWN_EVENTS = new Set([
   "dispute_opened",
   "dispute_bond_updated",
   "dispute_limit_updated",
+  "dispute_timeout_updated",
   "dispute_bond_refunded",
   "dispute_bond_forfeited",
   "resolved",

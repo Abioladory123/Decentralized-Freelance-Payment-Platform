@@ -12,7 +12,7 @@ use soroban_sdk::{
     contract, contractimpl, contracttype,
     testutils::{Address as _, Events as _, Ledger},
     token::StellarAssetClient,
-    xdr, Address, Env, Map, Symbol, TryFromVal, Val, Vec,
+    xdr, Address, BytesN, Env, Map, Symbol, TryFromVal, Val, Vec,
 };
 
 struct Fx {
@@ -714,4 +714,23 @@ fn token_without_decimals_is_rejected() {
         res,
         Err(Ok(ReputationError::TokenDecimalsUnavailable))
     ));
+}
+
+#[test]
+fn set_code_before_init_is_rejected() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let reputation = env.register(ReputationContract, ());
+    let hash = BytesN::from_array(&env, &[7u8; 32]);
+    let res = ReputationContractClient::new(&env, &reputation).try_set_code(&hash);
+    assert!(matches!(res, Err(Ok(ReputationError::NotInitialized))));
+}
+
+#[test]
+#[should_panic]
+fn set_code_requires_admin_auth() {
+    let f = setup();
+    f.env.set_auths(&[]);
+    ReputationContractClient::new(&f.env, &f.reputation)
+        .set_code(&BytesN::from_array(&f.env, &[7u8; 32]));
 }

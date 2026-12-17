@@ -896,6 +896,45 @@ fn approval_after_panel_rotation_uses_new_panel_version() {
     );
 }
 
+#[test]
+fn votes_and_rulings_are_refused_after_a_timeout_refund() {
+    let f = setup();
+    let (escrow_id, dispute_id) = f.raised();
+    let deadline = f.escrow_client().dispute_deadline(&escrow_id);
+    f.env.ledger().set_timestamp(deadline + 1);
+    f.escrow_client().reclaim_after_dispute_timeout(&escrow_id);
+
+    let vote = f
+        .dispute_client()
+        .try_approve(&dispute_id, &f.arbitrator(), &1_000, &0);
+    assert!(matches!(vote, Err(Ok(DisputeError::EscrowNotDisputed))));
+    let ruling = f.dispute_client().try_arbitrate(&dispute_id, &1_000, &0);
+    assert!(matches!(ruling, Err(Ok(DisputeError::EscrowNotDisputed))));
+}
+
+#[test]
+fn dispute_for_extends_the_lookup_ttl() {
+    use crate::DataKey;
+    use soroban_sdk::testutils::storage::Persistent as _;
+
+    let f = setup();
+    let (escrow_id, dispute_id) = f.raised();
+    // Age the entry below the 30 day threshold.
+    f.env
+        .ledger()
+        .with_mut(|ledger| ledger.sequence_number += 70 * 17_280);
+
+    assert_eq!(
+        f.dispute_client().dispute_for(&f.escrow, &escrow_id),
+        dispute_id
+    );
+    let key = DataKey::EscrowDispute(f.escrow.clone(), escrow_id);
+    let ttl = f
+        .env
+        .as_contract(&f.dispute, || f.env.storage().persistent().get_ttl(&key));
+    assert_eq!(ttl, 90 * 17_280);
+}
+
 // ---------------------------------------------------------------------------
 // set_code (upgradeability)
 // ---------------------------------------------------------------------------

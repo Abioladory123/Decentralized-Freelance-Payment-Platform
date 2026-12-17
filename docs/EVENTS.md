@@ -72,7 +72,6 @@ Silent methods (no event emitted):
 | Method | Effect |
 |--------|--------|
 | `init(admin, dispute_contract)` | One-shot setup of admin and the only allowed dispute contract. |
-| `set_dispute_timeout(timeout_seconds)` | Admin updates the dispute timelock; must be `> 0`; emits no event. |
 | `pause()` / `unpause()` | Admin toggles the pause flag. No event is emitted; read `is_paused()` (or the backend readiness check) to observe it. |
 
 All other mutating escrow methods emit exactly one event from the table below,
@@ -110,7 +109,8 @@ status enum. `submit(rater, ratee, escrow_id, score)` records one rating per
 `(rater, escrow_id)` for a `Completed` escrow and updates the ratee's weighted
 aggregate. Silent methods: `init(admin, escrow_contract)` and
 `set_escrow_contract(escrow_contract)` (admin-only; no event). Reputation has no
-pause, no timelock, no upgrade/`CodeUpdated`, and no other configuration events.
+pause, no timelock and no other configuration events. `set_code` upgrades it and
+emits `CodeUpdated`.
 
 ## Escrow — `contracts/escrow`
 
@@ -130,6 +130,7 @@ Data fields are listed in declaration order (map keys are field-name symbols).
 | `DisputeBondForfeited` | `dispute_bond_forfeited` | `escrow_id: u64` | `recipient: Address`, `amount: i128` | `forfeit_dispute_bond` (admin only, while `Disputed` and bond `> 0`) — zeroes the bond and transfers it to `recipient` for a frivolous dispute. |
 | `DisputeBondUpdated` | `dispute_bond_updated` | `admin: Address` | `old_bond: i128`, `new_bond: i128` | `set_dispute_bond` — admin changes the refundable dispute bond in token base units (`>= 0`; `0` disables bonds). |
 | `DisputeLimitUpdated` | `dispute_limit_updated` | `admin: Address` | `old_limit: u32`, `new_limit: u32` | `set_max_active_disputes` — admin changes the per-address concurrent open-dispute limit (`0` disables the limit). |
+| `DisputeTimeoutUpdated` | `dispute_timeout_updated` | `admin: Address` | `old_timeout: u64`, `new_timeout: u64` | `set_dispute_timeout`: admin changes the dispute timelock in seconds (`1` to 365 days) for future disputes. |
 | `Resolved` | `resolved` | `escrow_id: u64` | `client_share: i128`, `freelancer_share: i128` | `resolve` (callable only by the registered dispute contract) — distributes the unreleased balance between client and freelancer, marks every milestone fully released, and moves `Disputed` → `Completed`. Shares must be non-negative and sum to the remaining balance. |
 | `Refunded` | `refunded` | `escrow_id: u64` | `client: Address`, `amount: i128` | `reclaim_expired` (`Active` past escrow `expiry`) or `reclaim_after_dispute_timeout` (`Disputed` past its dispute deadline, client auth) — returns unreleased balance to client; `Active`/`Disputed` → `Refunded`. `reclaim_milestone` does **not** emit this event even when it closes the escrow. |
 | `MilestoneRefunded` | `milestone_refunded` | `escrow_id: u64` | `index: u32`, `amount: i128` | Emitted once per unreleased milestone by `reclaim_expired` or `reclaim_after_dispute_timeout` before the aggregate `Refunded` event; the milestone is settled in full and `amount` is the remainder returned to the client. |
@@ -170,7 +171,7 @@ Data fields are listed in declaration order (map keys are field-name symbols).
 > does not change escrow status; the escrow stays `Disputed` until resolved or
 > reclaimed.
 >
-> **Pause and init.** `init`, `set_dispute_timeout`, `pause`, and `unpause`
+> **Pause and init.** `init`, `pause`, and `unpause`
 > change state without emitting an event. Consumers that need pause state should
 > call `is_paused()` (and update state they read from it); do not infer it from events.
 
@@ -213,13 +214,14 @@ Data fields are listed in declaration order (map keys are field-name symbols).
 | Rust type | topic0 (`Symbol`) | topic1 (`#[topic]`) | data fields | Trigger / state transition |
 |-----------|-------------------|---------------------|-------------|----------------------------|
 | `Rated` | `rated` | `escrow_id: u64` | `rater: Address`, `ratee: Address`, `score: u32`, `count: u64`, `total_score: u64` | `submit` — client or freelancer rates the counterparty on a `Completed` escrow; records one-time `(escrow_id, rater)` rating and updates the ratee's weighted aggregate. |
+| `CodeUpdated` | `code_updated` | `admin: Address` | `new_wasm_hash: BytesN<32>` | `set_code`: admin upgrades the reputation contract WASM bytecode in place. |
 
 `count` and `total_score` are the ratee's **weighted** aggregate after this rating
 (see [`REPUTATION.md`](./REPUTATION.md)); `total_score` is `sum(score * weight)`
 and `count` the number of ratings that counted. Requires the escrow contract to
 be initialized and the escrow to report `Completed`. `init` and
-`set_escrow_contract` are admin-only and emit no events; there are no
-configuration/upgrade events on this contract.
+`set_escrow_contract` are admin-only and emit no events; the only upgrade event
+is `CodeUpdated`.
 
 ## Indexer/test references
 

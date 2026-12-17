@@ -132,6 +132,13 @@ growing per-ratee list is deserialized or rewritten.
   escrows buys many votes, but each carries only its own tiny weight, so it
   cannot outweigh a genuinely large job (see the residual risk below).
 
+## Upgrading
+
+`set_code(new_wasm_hash)` upgrades the contract in place (admin only) and emits
+`CodeUpdated`. Install the new wasm first, keep the `DataKey` layout compatible,
+and roll back by calling `set_code` with the previous hash. A deployment that
+predates `set_code` has to be redeployed once to gain it.
+
 ## Storage layout (upgrade note)
 
 The aggregate lives under `DataKey::Aggregate(address)`, and the anti-spam

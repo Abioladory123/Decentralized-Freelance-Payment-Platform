@@ -88,7 +88,7 @@ pub enum EscrowError {
     DisputeTimeoutNotReached = 16,
     /// The milestone list exceeds [`MAX_MILESTONES`].
     TooManyMilestones = 17,
-    /// A configured dispute timeout must be greater than zero.
+    /// A configured dispute timeout must be between 1 second and 365 days.
     InvalidDisputeTimeout = 18,
     /// The contract is paused.
     Paused = 19,

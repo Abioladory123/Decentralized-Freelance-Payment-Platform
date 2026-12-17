@@ -848,6 +848,7 @@ export const EVENT_TOPIC_FIELDS: Record<string, string[]> = {
   code_updated: ["admin"],
   dispute_bond_updated: ["admin"],
   dispute_limit_updated: ["admin"],
+  dispute_timeout_updated: ["admin"],
   dispute_contract_updated: ["admin"],
   dispute_contract_proposed: ["admin"],
   dispute_contract_cancelled: ["admin"],

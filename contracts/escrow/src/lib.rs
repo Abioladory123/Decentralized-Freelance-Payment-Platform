@@ -55,6 +55,9 @@ const DEFAULT_DISPUTE_TIMEOUT_SECONDS: u64 = 7 * 24 * 60 * 60;
 /// deposited funds until a dispute is raised, so `create` caps the distance
 /// between the current ledger time and the requested deadline.
 pub const MAX_ESCROW_DURATION_SECONDS: u64 = 365 * 24 * 60 * 60;
+/// Longest dispute timelock an admin can configure. Bounding it keeps the
+/// deadline arithmetic in `open_dispute` from overflowing.
+pub const MAX_DISPUTE_TIMEOUT_SECONDS: u64 = MAX_ESCROW_DURATION_SECONDS;
 /// Maximum number of milestones per escrow. Keeps every loop within the
 /// Soroban CPU budget and prevents `resolve`/`remaining` from being blocked
 /// by an unbounded list. Must match the cap enforced by the frontend.
@@ -292,6 +295,16 @@ pub struct DisputeContractCancelled {
     pub cancelled_contract: Address,
 }
 
+/// Admin changed the dispute timelock applied to future disputes.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DisputeTimeoutUpdated {
+    #[topic]
+    pub admin: Address,
+    pub old_timeout: u64,
+    pub new_timeout: u64,
+}
+
 /// Admin upgraded the contract bytecode in place (see `docs/EVENTS.md`).
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -342,13 +355,25 @@ impl EscrowContract {
             .get(&DataKey::Admin)
             .ok_or(EscrowError::NotInitialized)?;
         admin.require_auth();
-        if timeout_seconds == 0 {
+        if timeout_seconds == 0 || timeout_seconds > MAX_DISPUTE_TIMEOUT_SECONDS {
             return Err(EscrowError::InvalidDisputeTimeout);
         }
+        let old_timeout: u64 = env
+            .storage()
+            .instance()
+            .get(&DataKey::DisputeTimeoutSeconds)
+            .unwrap_or(DEFAULT_DISPUTE_TIMEOUT_SECONDS);
         env.storage()
             .instance()
             .set(&DataKey::DisputeTimeoutSeconds, &timeout_seconds);
         Self::extend_instance(&env);
+
+        DisputeTimeoutUpdated {
+            admin,
+            old_timeout,
+            new_timeout: timeout_seconds,
+        }
+        .publish(&env);
         Ok(())
     }
 
