@@ -62,6 +62,7 @@ fn milestones_with_deadlines(env: &Env, entries: &[(i128, u64)]) -> Vec<Mileston
 struct Fixture {
     env: Env,
     escrow: Address,
+    admin: Address,
     client: Address,
     freelancer: Address,
     token: Address,
@@ -77,10 +78,12 @@ fn fixture() -> Fixture {
     let token = deploy_token(&env, &Address::generate(&env));
     StellarAssetClient::new(&env, &token).mint(&client, &10_000);
 
-    let escrow = env.register(EscrowContract, ());
+    let admin = Address::generate(&env);
+    let escrow = env.register(EscrowContract, (&admin,));
     Fixture {
         env,
         escrow,
+        admin,
         client,
         freelancer,
         token,
@@ -712,7 +715,7 @@ fn cancel_unknown_escrow_is_rejected() {
 #[test]
 fn cancel_is_blocked_while_paused() {
     let f = fixture();
-    let admin = Address::generate(&f.env);
+    let admin = f.admin.clone();
     let dispute = Address::generate(&f.env);
     f.c().init(&admin, &dispute);
     let id = f.c().create(
@@ -1058,7 +1061,7 @@ fn partial_release_exceeding_remaining_is_rejected() {
 #[test]
 fn dispute_after_partial_releases_only_splits_unreleased_balance() {
     let f = fixture();
-    let admin = Address::generate(&f.env);
+    let admin = f.admin.clone();
     let dispute = Address::generate(&f.env);
     init_escrow(&f, &admin, &dispute);
 
@@ -1283,7 +1286,7 @@ fn resolve_before_init_is_rejected() {
 #[test]
 fn resolve_when_not_disputed_is_rejected() {
     let f = fixture();
-    let admin = Address::generate(&f.env);
+    let admin = f.admin.clone();
     let dispute = Address::generate(&f.env);
     init_escrow(&f, &admin, &dispute);
     let id = f.funded(&[1_000]);
@@ -1294,7 +1297,7 @@ fn resolve_when_not_disputed_is_rejected() {
 #[test]
 fn resolve_with_wrong_share_sum_is_rejected() {
     let f = fixture();
-    let admin = Address::generate(&f.env);
+    let admin = f.admin.clone();
     let dispute = Address::generate(&f.env);
     init_escrow(&f, &admin, &dispute);
     let id = f.funded(&[400, 600]);
@@ -1311,7 +1314,7 @@ fn resolve_with_wrong_share_sum_is_rejected() {
 #[test]
 fn resolve_distributes_funds_and_completes() {
     let f = fixture();
-    let admin = Address::generate(&f.env);
+    let admin = f.admin.clone();
     let dispute = Address::generate(&f.env);
     init_escrow(&f, &admin, &dispute);
 
@@ -1332,7 +1335,7 @@ fn resolve_distributes_funds_and_completes() {
 #[test]
 fn resolve_only_refunds_unreleased_milestones() {
     let f = fixture();
-    let admin = Address::generate(&f.env);
+    let admin = f.admin.clone();
     let dispute = Address::generate(&f.env);
     init_escrow(&f, &admin, &dispute);
 
@@ -1600,7 +1603,7 @@ fn reclaim_milestone_unknown_escrow_is_rejected() {
 #[test]
 fn reclaim_milestone_is_blocked_while_paused() {
     let f = fixture();
-    let admin = Address::generate(&f.env);
+    let admin = f.admin.clone();
     let dispute = Address::generate(&f.env);
     f.c().init(&admin, &dispute);
     let id = f.escrow_with_deadlines(&[(1_000, 2_000)]);
@@ -1730,7 +1733,7 @@ fn reclaim_after_dispute_timeout_after_partial_release_marks_refunded_amounts() 
 #[test]
 fn dispute_timeout_is_configurable_and_applies_to_new_disputes() {
     let f = fixture();
-    let admin = Address::generate(&f.env);
+    let admin = f.admin.clone();
     let dispute = Address::generate(&f.env);
     init_escrow(&f, &admin, &dispute);
 
@@ -1746,7 +1749,7 @@ fn dispute_timeout_is_configurable_and_applies_to_new_disputes() {
 #[test]
 fn zero_dispute_timeout_is_rejected() {
     let f = fixture();
-    let admin = Address::generate(&f.env);
+    let admin = f.admin.clone();
     let dispute = Address::generate(&f.env);
     init_escrow(&f, &admin, &dispute);
 
@@ -1757,7 +1760,7 @@ fn zero_dispute_timeout_is_rejected() {
 #[test]
 fn dispute_timeout_is_capped_at_the_maximum_escrow_duration() {
     let f = fixture();
-    let admin = Address::generate(&f.env);
+    let admin = f.admin.clone();
     let dispute = Address::generate(&f.env);
     init_escrow(&f, &admin, &dispute);
 
@@ -1793,7 +1796,7 @@ fn reclaim_after_dispute_timeout_on_active_is_rejected() {
 #[test]
 fn late_ruling_after_timeout_reclaim_cannot_double_spend() {
     let f = fixture();
-    let admin = Address::generate(&f.env);
+    let admin = f.admin.clone();
     let dispute = Address::generate(&f.env);
     init_escrow(&f, &admin, &dispute);
 
@@ -1899,9 +1902,20 @@ fn dispute_deadline_without_an_open_dispute_is_not_found() {
 // ---------------------------------------------------------------------------
 
 #[test]
+fn init_rejects_a_front_runner() {
+    let f = fixture();
+    let attacker = Address::generate(&f.env);
+    let dispute = Address::generate(&f.env);
+    let res = f.c().try_init(&attacker, &dispute);
+    assert!(matches!(res, Err(Ok(EscrowError::Unauthorized))));
+    // The deployer can still initialize afterwards.
+    f.c().init(&f.admin, &dispute);
+}
+
+#[test]
 fn init_twice_is_rejected() {
     let f = fixture();
-    let admin = Address::generate(&f.env);
+    let admin = f.admin.clone();
     let dispute = Address::generate(&f.env);
     init_escrow(&f, &admin, &dispute);
     let res = f.c().try_init(&admin, &dispute);
@@ -1914,7 +1928,7 @@ const ACCOUNT_ADDRESS: &str = "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
 #[test]
 fn init_rejects_invalid_dispute_contract() {
     let f = fixture();
-    let admin = Address::generate(&f.env);
+    let admin = f.admin.clone();
     let invalid = [
         admin.clone(),
         f.escrow.clone(),
@@ -1932,7 +1946,7 @@ fn init_rejects_invalid_dispute_contract() {
 #[test]
 fn set_dispute_contract_rejects_invalid_dispute_contract() {
     let f = fixture();
-    let admin = Address::generate(&f.env);
+    let admin = f.admin.clone();
     let dispute = Address::generate(&f.env);
     init_escrow(&f, &admin, &dispute);
     let invalid = [
@@ -1952,7 +1966,7 @@ fn set_dispute_contract_rejects_invalid_dispute_contract() {
 #[test]
 fn pause_blocks_escrow_changes_until_admin_unpauses() {
     let f = fixture();
-    let admin = Address::generate(&f.env);
+    let admin = f.admin.clone();
     let dispute = Address::generate(&f.env);
     f.c().init(&admin, &dispute);
     let id = f.c().create(
@@ -1996,7 +2010,7 @@ fn pause_blocks_escrow_changes_until_admin_unpauses() {
 #[should_panic]
 fn pause_requires_admin_authorization() {
     let f = fixture();
-    let admin = Address::generate(&f.env);
+    let admin = f.admin.clone();
     f.c().init(&admin, &Address::generate(&f.env));
     f.env.set_auths(&[]);
     f.c().pause();
@@ -2014,7 +2028,7 @@ fn set_code_before_init_is_rejected() {
 #[should_panic]
 fn set_code_requires_admin_authorization() {
     let f = fixture();
-    let admin = Address::generate(&f.env);
+    let admin = f.admin.clone();
     f.c().init(&admin, &Address::generate(&f.env));
     f.env.set_auths(&[]);
     f.c().set_code(&BytesN::from_array(&f.env, &[7u8; 32]));
@@ -2034,7 +2048,7 @@ fn get_unknown_escrow_is_rejected() {
 #[test]
 fn set_dispute_contract_only_proposes_until_timelock_elapses() {
     let f = fixture();
-    let admin = Address::generate(&f.env);
+    let admin = f.admin.clone();
     let old_dispute = Address::generate(&f.env);
     let new_dispute = Address::generate(&f.env);
     init_escrow(&f, &admin, &old_dispute);
@@ -2063,7 +2077,7 @@ fn set_dispute_contract_only_proposes_until_timelock_elapses() {
 #[test]
 fn apply_dispute_contract_rotates_and_emits_event_after_timelock() {
     let f = fixture();
-    let admin = Address::generate(&f.env);
+    let admin = f.admin.clone();
     let old_dispute = Address::generate(&f.env);
     let new_dispute = Address::generate(&f.env);
     init_escrow(&f, &admin, &old_dispute);
@@ -2097,7 +2111,7 @@ fn apply_dispute_contract_rotates_and_emits_event_after_timelock() {
 #[test]
 fn apply_dispute_contract_without_proposal_is_rejected() {
     let f = fixture();
-    let admin = Address::generate(&f.env);
+    let admin = f.admin.clone();
     init_escrow(&f, &admin, &Address::generate(&f.env));
     let res = f.c().try_apply_dispute_contract();
     assert!(matches!(
@@ -2109,7 +2123,7 @@ fn apply_dispute_contract_without_proposal_is_rejected() {
 #[test]
 fn cancel_dispute_contract_change_clears_pending_proposal() {
     let f = fixture();
-    let admin = Address::generate(&f.env);
+    let admin = f.admin.clone();
     let old_dispute = Address::generate(&f.env);
     let new_dispute = Address::generate(&f.env);
     init_escrow(&f, &admin, &old_dispute);
@@ -2141,7 +2155,7 @@ fn cancel_dispute_contract_change_clears_pending_proposal() {
 #[test]
 fn re_proposing_replaces_pending_and_restarts_timelock() {
     let f = fixture();
-    let admin = Address::generate(&f.env);
+    let admin = f.admin.clone();
     init_escrow(&f, &admin, &Address::generate(&f.env));
     let first = Address::generate(&f.env);
     let second = Address::generate(&f.env);
@@ -2179,7 +2193,7 @@ fn create_requires_client_auth() {
     let client = Address::generate(&env);
     let freelancer = Address::generate(&env);
     let token = deploy_token(&env, &Address::generate(&env));
-    let escrow = env.register(EscrowContract, ());
+    let escrow = env.register(EscrowContract, (&client,));
     let c = EscrowContractClient::new(&env, &escrow);
     c.create(
         &client,
@@ -2195,8 +2209,8 @@ fn create_requires_client_auth() {
 fn init_requires_admin_auth() {
     // Fresh env with no mocked auths: `admin.require_auth()` must panic.
     let env = Env::default();
-    let escrow = env.register(EscrowContract, ());
     let admin = Address::generate(&env);
+    let escrow = env.register(EscrowContract, (&admin,));
     let dispute = Address::generate(&env);
     EscrowContractClient::new(&env, &escrow).init(&admin, &dispute);
 }
@@ -2205,7 +2219,7 @@ fn init_requires_admin_auth() {
 #[should_panic]
 fn set_dispute_timeout_requires_admin_auth() {
     let f = fixture();
-    let admin = Address::generate(&f.env);
+    let admin = f.admin.clone();
     let dispute = Address::generate(&f.env);
     init_escrow(&f, &admin, &dispute);
     f.env.set_auths(&[]);
@@ -2387,7 +2401,7 @@ fn create_rejects_milestone_maps_whose_keys_are_not_sorted() {
 #[test]
 fn dispute_bond_and_limit_config_views_and_events() {
     let f = fixture();
-    let admin = Address::generate(&f.env);
+    let admin = f.admin.clone();
     let dispute = Address::generate(&f.env);
     init_escrow(&f, &admin, &dispute);
 
@@ -2423,7 +2437,7 @@ fn dispute_bond_and_limit_config_views_and_events() {
 #[test]
 fn open_dispute_escrows_bond_and_resolve_refunds_it() {
     let f = fixture();
-    let admin = Address::generate(&f.env);
+    let admin = f.admin.clone();
     let dispute = Address::generate(&f.env);
     init_escrow(&f, &admin, &dispute);
     f.c().set_dispute_bond(&250);
@@ -2461,7 +2475,7 @@ fn open_dispute_escrows_bond_and_resolve_refunds_it() {
 #[test]
 fn open_dispute_rejects_insufficient_bond_without_changing_state() {
     let f = fixture();
-    let admin = Address::generate(&f.env);
+    let admin = f.admin.clone();
     let dispute = Address::generate(&f.env);
     init_escrow(&f, &admin, &dispute);
     f.c().set_dispute_bond(&20_000);
@@ -2478,7 +2492,7 @@ fn open_dispute_rejects_insufficient_bond_without_changing_state() {
 #[test]
 fn active_dispute_limit_blocks_open_and_releases_on_resolution() {
     let f = fixture();
-    let admin = Address::generate(&f.env);
+    let admin = f.admin.clone();
     let dispute = Address::generate(&f.env);
     init_escrow(&f, &admin, &dispute);
     f.c().set_dispute_bond(&0);
@@ -2511,7 +2525,7 @@ fn active_dispute_limit_blocks_open_and_releases_on_resolution() {
 #[test]
 fn timeout_refunds_bond_to_initiator_and_releases_active_count() {
     let f = fixture();
-    let admin = Address::generate(&f.env);
+    let admin = f.admin.clone();
     let dispute = Address::generate(&f.env);
     init_escrow(&f, &admin, &dispute);
     f.c().set_dispute_bond(&200);
@@ -2546,7 +2560,7 @@ fn timeout_refunds_bond_to_initiator_and_releases_active_count() {
 #[test]
 fn forfeited_bond_is_distributed_once_and_not_refunded_on_resolve() {
     let f = fixture();
-    let admin = Address::generate(&f.env);
+    let admin = f.admin.clone();
     let dispute = Address::generate(&f.env);
     init_escrow(&f, &admin, &dispute);
     f.c().set_dispute_bond(&250);
@@ -2582,7 +2596,7 @@ fn forfeited_bond_is_distributed_once_and_not_refunded_on_resolve() {
 #[test]
 fn forfeit_requires_disputed_escrow_and_bond() {
     let f = fixture();
-    let admin = Address::generate(&f.env);
+    let admin = f.admin.clone();
     let dispute = Address::generate(&f.env);
     init_escrow(&f, &admin, &dispute);
     let recipient = Address::generate(&f.env);

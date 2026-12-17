@@ -63,8 +63,8 @@ fn setup_panel(arbitrator_count: u32, threshold: u32) -> Fx {
     }
     let admin = Address::generate(&env);
 
-    let escrow = env.register(EscrowContract, ());
-    let dispute = env.register(DisputeContract, ());
+    let escrow = env.register(EscrowContract, (&admin,));
+    let dispute = env.register(DisputeContract, (&admin,));
 
     EscrowContractClient::new(&env, &escrow).init(&admin, &dispute);
     DisputeContractClient::new(&env, &dispute).init(&admin, &arbitrators, &threshold);
@@ -152,11 +152,27 @@ fn init_twice_is_rejected() {
 }
 
 #[test]
+fn init_rejects_a_front_runner() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let admin = Address::generate(&env);
+    let dispute = env.register(DisputeContract, (&admin,));
+    let client = DisputeContractClient::new(&env, &dispute);
+    let attacker = Address::generate(&env);
+    let mut panel = Vec::new(&env);
+    panel.push_back(attacker.clone());
+    let res = client.try_init(&attacker, &panel, &1);
+    assert!(matches!(res, Err(Ok(DisputeError::Unauthorized))));
+    // The deployer can still initialize afterwards.
+    client.init(&admin, &panel, &1);
+}
+
+#[test]
 fn init_rejects_empty_panel() {
     let env = Env::default();
     env.mock_all_auths();
-    let dispute = env.register(DisputeContract, ());
     let admin = Address::generate(&env);
+    let dispute = env.register(DisputeContract, (&admin,));
     let res =
         DisputeContractClient::new(&env, &dispute).try_init(&admin, &Vec::<Address>::new(&env), &1);
     assert!(matches!(res, Err(Ok(DisputeError::InvalidPanel))));
@@ -166,8 +182,8 @@ fn init_rejects_empty_panel() {
 fn init_rejects_duplicate_panel_members() {
     let env = Env::default();
     env.mock_all_auths();
-    let dispute = env.register(DisputeContract, ());
     let admin = Address::generate(&env);
+    let dispute = env.register(DisputeContract, (&admin,));
     let arbitrator = Address::generate(&env);
     let mut panel = Vec::new(&env);
     panel.push_back(arbitrator.clone());
@@ -181,8 +197,8 @@ fn init_rejects_duplicate_panel_members() {
 fn init_rejects_bad_threshold() {
     let env = Env::default();
     env.mock_all_auths();
-    let dispute = env.register(DisputeContract, ());
     let admin = Address::generate(&env);
+    let dispute = env.register(DisputeContract, (&admin,));
     let advocate = Address::generate(&env);
     let mut panel = Vec::new(&env);
     panel.push_back(advocate);
@@ -197,8 +213,8 @@ fn init_rejects_bad_threshold() {
 #[should_panic]
 fn init_requires_admin_auth() {
     let env = Env::default();
-    let dispute = env.register(DisputeContract, ());
     let admin = Address::generate(&env);
+    let dispute = env.register(DisputeContract, (&admin,));
     let mut panel = Vec::new(&env);
     panel.push_back(Address::generate(&env));
     DisputeContractClient::new(&env, &dispute).init(&admin, &panel, &1);
@@ -289,7 +305,7 @@ fn rejected_set_threshold_emits_no_event() {
 fn set_panel_before_init_is_rejected() {
     let env = Env::default();
     env.mock_all_auths();
-    let dispute = env.register(DisputeContract, ());
+    let dispute = env.register(DisputeContract, (Address::generate(&env),));
     let mut panel = Vec::new(&env);
     panel.push_back(Address::generate(&env));
     let res = DisputeContractClient::new(&env, &dispute).try_set_panel(&panel, &1);
@@ -406,7 +422,7 @@ fn two_escrow_contracts_can_each_raise_for_the_same_escrow_id() {
 
     // A second, unrelated escrow contract — a redeploy, or a staging instance —
     // whose first escrow happens to get the same id.
-    let escrow2 = f.env.register(EscrowContract, ());
+    let escrow2 = f.env.register(EscrowContract, (&f.arbitrator(),));
     EscrowContractClient::new(&f.env, &escrow2).init(&f.arbitrator(), &f.dispute);
     let ec2 = EscrowContractClient::new(&f.env, &escrow2);
     let id2 = ec2.create(
@@ -576,15 +592,47 @@ fn arbitrate_ignores_approvals_for_a_different_split() {
 }
 
 #[test]
-fn arbitrate_with_invalid_shares_is_rejected_by_escrow() {
+fn raise_rejects_blank_or_oversized_reasons() {
+    let f = setup();
+    let id = f.disputed();
+    let too_long = [b'a'; 1_001];
+    let too_long = core::str::from_utf8(&too_long).unwrap();
+    for text in ["", " \t\r\n ", too_long] {
+        let reason = String::from_str(&f.env, text);
+        let res = f
+            .dispute_client()
+            .try_raise(&id, &f.escrow, &f.client, &reason);
+        assert!(matches!(res, Err(Ok(DisputeError::InvalidReason))));
+    }
+    // Exactly at the cap is accepted.
+    let reason = String::from_str(&f.env, &too_long[..1_000]);
+    f.dispute_client().raise(&id, &f.escrow, &f.client, &reason);
+}
+
+#[test]
+fn approve_rejects_shares_that_do_not_match_the_balance() {
     let f = setup();
     let (_, dispute_id) = f.raised();
-    // 400 + 400 != 1000 held in escrow; the panel approves, escrow rejects.
-    f.dispute_client()
-        .approve(&dispute_id, &f.arbitrator(), &400, &400);
-    let res = f.dispute_client().try_arbitrate(&dispute_id, &400, &400);
-    assert!(matches!(res, Err(Ok(DisputeError::EscrowRejected))));
-    // Nothing moved.
+    let arbitrator = f.arbitrator();
+    // 1000 is held in escrow: short, over, and negative splits are all refused.
+    for (client_share, freelancer_share) in [(400, 400), (600, 600), (-1, 1_001)] {
+        let res = f.dispute_client().try_approve(
+            &dispute_id,
+            &arbitrator,
+            &client_share,
+            &freelancer_share,
+        );
+        assert!(matches!(res, Err(Ok(DisputeError::InvalidShares))));
+    }
+    let res = f
+        .dispute_client()
+        .try_approve(&dispute_id, &arbitrator, &i128::MAX, &1);
+    assert!(matches!(res, Err(Ok(DisputeError::Overflow))));
+
+    assert_eq!(
+        f.dispute_client().get(&dispute_id).status,
+        DisputeStatus::Raised
+    );
     assert_eq!(f.balance(&f.escrow), 1_000);
 }
 
@@ -799,7 +847,7 @@ fn remove_arbitrator_requires_admin_auth() {
 fn staged_panel_changes_before_init_are_rejected() {
     let env = Env::default();
     env.mock_all_auths();
-    let dispute = env.register(DisputeContract, ());
+    let dispute = env.register(DisputeContract, (Address::generate(&env),));
     let client = DisputeContractClient::new(&env, &dispute);
     let who = Address::generate(&env);
     assert!(matches!(
@@ -835,7 +883,7 @@ fn panel_version_tracks_set_panel_and_removal() {
 #[test]
 fn panel_version_before_init_is_rejected() {
     let env = Env::default();
-    let dispute = env.register(DisputeContract, ());
+    let dispute = env.register(DisputeContract, (Address::generate(&env),));
     let res = DisputeContractClient::new(&env, &dispute).try_panel_version();
     assert!(matches!(res, Err(Ok(DisputeError::NotInitialized))));
 }
@@ -943,7 +991,7 @@ fn dispute_for_extends_the_lookup_ttl() {
 fn set_code_before_init_is_rejected() {
     let env = Env::default();
     env.mock_all_auths();
-    let dispute = env.register(DisputeContract, ());
+    let dispute = env.register(DisputeContract, (Address::generate(&env),));
     let hash = BytesN::from_array(&env, &[7u8; 32]);
     let res = DisputeContractClient::new(&env, &dispute).try_set_code(&hash);
     assert!(matches!(res, Err(Ok(DisputeError::NotInitialized))));

@@ -22,6 +22,8 @@ with a configurable timelock escape hatch if they never do.
 
 2. Either party calls  dispute.raise(escrow_id, escrow_contract, raised_by, reason)
      → verifies via escrow that the escrow is Disputed and raised_by is a party
+     → reason: 1 to 1000 bytes and not only whitespace, else InvalidReason
+       (the API also requires at least 10 characters)
 
 3. At least `threshold` panel members call
        dispute.approve(dispute_id, arbitrator, client_share, freelancer_share)
@@ -58,7 +60,9 @@ with a configurable timelock escape hatch if they never do.
 
 `approve` and `arbitrate` accept a dispute in either `Raised` or `UnderReview`;
 once `Resolved`, both return `InvalidStatus`. A rejected approval (non-panelist,
-negative share, paused) does not change the status.
+bad split, paused) does not change the status. `approve` returns `InvalidShares`
+for a negative share or a split that does not add up to the escrow's remaining
+balance, and `Overflow` if the sum does not fit.
 
 ## Why these choices
 

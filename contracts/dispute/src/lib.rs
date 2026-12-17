@@ -51,6 +51,9 @@ const DAY_IN_LEDGERS: u32 = 17_280;
 const TTL_THRESHOLD: u32 = 30 * DAY_IN_LEDGERS;
 const TTL_EXTEND_TO: u32 = 90 * DAY_IN_LEDGERS;
 
+/// Longest `reason` that `raise` accepts, in bytes. The backend uses the same cap.
+pub const MAX_DISPUTE_REASON_LENGTH: u32 = 1_000;
+
 // ---------------------------------------------------------------------------
 // Data types
 // ---------------------------------------------------------------------------
@@ -104,6 +107,8 @@ pub enum DataKey {
     /// share an id: the same `escrow_id` on a different escrow contract (a
     /// redeploy, or a second instance) is an unrelated escrow.
     EscrowDispute(Address, u64),
+    /// The only address `init` accepts as admin, set by the constructor.
+    ExpectedAdmin,
 }
 
 // ---------------------------------------------------------------------------
@@ -209,6 +214,8 @@ pub enum DisputeError {
     Paused = 14,
     ArbitratorExists = 15,
     ArbitratorNotFound = 16,
+    InvalidShares = 17,
+    InvalidReason = 18,
 }
 
 // ---------------------------------------------------------------------------
@@ -220,6 +227,14 @@ pub struct DisputeContract;
 
 #[contractimpl]
 impl DisputeContract {
+    /// Runs inside the deploy transaction and records who may call `init`, so
+    /// nobody else can claim a freshly deployed contract in between.
+    pub fn __constructor(env: Env, admin: Address) {
+        env.storage()
+            .instance()
+            .set(&DataKey::ExpectedAdmin, &admin);
+    }
+
     /// One-time initialisation: set the admin, arbitrator panel and threshold.
     ///
     /// Every panel member must authorize, so a third party cannot take over the
@@ -233,6 +248,10 @@ impl DisputeContract {
         admin.require_auth();
         if env.storage().instance().has(&DataKey::Arbitrators) {
             return Err(DisputeError::AlreadyInitialized);
+        }
+        let expected: Option<Address> = env.storage().instance().get(&DataKey::ExpectedAdmin);
+        if expected != Some(admin.clone()) {
+            return Err(DisputeError::Unauthorized);
         }
         Self::validate_panel(&env, &arbitrators, threshold)?;
         for arbitrator in arbitrators.iter() {
@@ -474,6 +493,7 @@ impl DisputeContract {
     ) -> Result<u64, DisputeError> {
         Self::require_not_paused(&env)?;
         raised_by.require_auth();
+        Self::validate_reason(&reason)?;
 
         // Scope the duplicate guard by the escrow contract as well as the id.
         // Keying on `escrow_id` alone permanently blocked the same id on any
@@ -535,6 +555,50 @@ impl DisputeContract {
         Ok(id)
     }
 
+    /// Not empty, not only ASCII whitespace, and within the length cap.
+    fn validate_reason(reason: &String) -> Result<(), DisputeError> {
+        let len = reason.len();
+        if len == 0 || len > MAX_DISPUTE_REASON_LENGTH {
+            return Err(DisputeError::InvalidReason);
+        }
+        let mut buf = [0u8; MAX_DISPUTE_REASON_LENGTH as usize];
+        let bytes = &mut buf[..len as usize];
+        reason.copy_into_slice(bytes);
+        if bytes.iter().all(u8::is_ascii_whitespace) {
+            return Err(DisputeError::InvalidReason);
+        }
+        Ok(())
+    }
+
+    /// The split has to pay out exactly what the escrow still holds.
+    fn require_exact_split(
+        env: &Env,
+        dispute: &DisputeData,
+        client_share: i128,
+        freelancer_share: i128,
+    ) -> Result<(), DisputeError> {
+        let escrow: EscrowData = EscrowClient::new(env, &dispute.escrow_contract)
+            .try_get(&dispute.escrow_id)
+            .map_err(|_| DisputeError::EscrowNotFound)?
+            .map_err(|_| DisputeError::EscrowNotFound)?;
+
+        let mut remaining: i128 = 0;
+        for milestone in escrow.milestones.iter() {
+            remaining = milestone
+                .amount
+                .checked_sub(milestone.released_amount)
+                .and_then(|unpaid| remaining.checked_add(unpaid))
+                .ok_or(DisputeError::Overflow)?;
+        }
+        let total = client_share
+            .checked_add(freelancer_share)
+            .ok_or(DisputeError::Overflow)?;
+        if total != remaining {
+            return Err(DisputeError::InvalidShares);
+        }
+        Ok(())
+    }
+
     /// A panel member approves a specific split for a raised dispute.
     ///
     /// Approvals are per `(dispute_id, arbitrator)` and can be changed by calling
@@ -558,7 +622,7 @@ impl DisputeContract {
             return Err(DisputeError::Unauthorized);
         }
         if client_share < 0 || freelancer_share < 0 {
-            return Err(DisputeError::EscrowRejected);
+            return Err(DisputeError::InvalidShares);
         }
         let panel_version: u32 = env
             .storage()
@@ -573,6 +637,8 @@ impl DisputeContract {
         Self::require_escrow_disputed(&env, &dispute)?;
 
         let key = DataKey::Approval(dispute_id, panel_version, arbitrator.clone());
+        // Checked before any write, so a bad split can't gather votes.
+        Self::require_exact_split(&env, &dispute, client_share, freelancer_share)?;
         env.storage().persistent().set(
             &key,
             &Proposal {

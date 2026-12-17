@@ -315,6 +315,18 @@ export const evidenceSchema = z
 /** The author fields every evidence read exposes, without the user's email. */
 const evidenceAuthor = { select: { stellarAddress: true, displayName: true } } as const;
 
+// The contract caps the reason at 1000 bytes (MAX_DISPUTE_REASON_LENGTH), so
+// count bytes here too: 1000 characters can be longer than that in UTF-8.
+const disputeReason = z
+  .string()
+  .min(10)
+  .max(1000)
+  .refine((v) => v.trim().length > 0, "Reason must not be blank")
+  .refine(
+    (v) => Buffer.byteLength(v, "utf8") <= 1000,
+    "Reason must be at most 1000 bytes",
+  );
+
 // POST /api/disputes
 //
 // Records the dispute and returns the `escrow.open_dispute` transaction. The row
@@ -332,7 +344,7 @@ const evidenceAuthor = { select: { stellarAddress: true, displayName: true } } a
 // same dispute.
 export const raiseSchema = z.object({
   jobId: z.string(),
-  reason: z.string().min(10).max(1000),
+  reason: disputeReason,
   /** Hash of the `dispute.raise` transaction, when the client already knows it (#515). */
   txHash: z.string().trim().min(1).max(128).optional(),
 });
@@ -415,7 +427,7 @@ disputesRouter.post("/", requireAuth, validate(raiseSchema), async (req, res, ne
 // upserts exactly one row keyed on `jobId`. Idempotent and conflict-safe.
 export const reconcileSchema = z.object({
   jobId: z.string(),
-  reason: z.string().min(10).max(1000).optional(),
+  reason: disputeReason.optional(),
   onChainId: z.number().int().nonnegative().optional(),
   txHash: z.string().trim().min(1).max(128).optional(),
 });

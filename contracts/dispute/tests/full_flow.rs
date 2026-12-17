@@ -52,9 +52,9 @@ fn world() -> World {
         .address();
     StellarAssetClient::new(&env, &token).mint(&client, &10_000);
 
-    let escrow = env.register(EscrowContract, ());
-    let dispute = env.register(DisputeContract, ());
-    let reputation = env.register(ReputationContract, ());
+    let escrow = env.register(EscrowContract, (&arbitrator,));
+    let dispute = env.register(DisputeContract, (&arbitrator,));
+    let reputation = env.register(ReputationContract, (&arbitrator,));
 
     let mut panel = Vec::new(&env);
     panel.push_back(arbitrator.clone());

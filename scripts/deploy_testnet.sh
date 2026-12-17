@@ -196,7 +196,8 @@ run_tx_capture() {
 deploy_contract() {
   local name="$1" wasm="$2"
   echo "==> Deploying $name"
-  run_tx_capture "deploy $name" stellar contract deploy --wasm "$wasm" --source "$IDENTITY" --network "$NETWORK"
+  # --admin goes to the constructor, so init is locked to us from the first ledger.
+  run_tx_capture "deploy $name" stellar contract deploy --wasm "$wasm" --source "$IDENTITY" --network "$NETWORK" -- --admin "$ADMIN"
   DEPLOYED_ID="$(printf '%s\n' "$LAST_OUTPUT" | grep -oE 'C[A-Z2-7]{55}' | tail -1 || true)"
   if [ -z "$DEPLOYED_ID" ]; then
     echo "error: could not read deployed contract id for $name" >&2

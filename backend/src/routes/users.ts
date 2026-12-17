@@ -52,6 +52,9 @@ import {
   EMAIL_VERIFICATION_TOKEN_TTL_MS,
 } from "../lib/emailVerification";
 
+// Same cap as the job search `q` (lib/schemas.ts).
+const MAX_SEARCH_LENGTH = 200;
+
 export const usersRouter = Router();
 
 const secret = new TextEncoder().encode(config.JWT_SECRET);
@@ -189,6 +192,9 @@ const getFreelancersHandler = async (
 ): Promise<void> => {
   try {
     const search = typeof req.query.search === "string" ? req.query.search.trim() : "";
+    if (search.length > MAX_SEARCH_LENGTH) {
+      throw new AppError(400, `search must be at most ${MAX_SEARCH_LENGTH} characters`);
+    }
     const sortBy = (
       typeof req.query.sortBy === "string" ? req.query.sortBy : "reputation"
     ).toLowerCase();

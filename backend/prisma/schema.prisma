@@ -42,6 +42,12 @@ model User {
   sessions                UserSession[]            @relation("UserSessions")
   emailVerificationTokens EmailVerificationToken[] @relation("EmailVerificationTokens")
   webhookSubscriptions    WebhookSubscription[]
+
+  // Freelancer directory search. All three columns in the OR need an index, or
+  // Postgres falls back to scanning the table (issue #460).
+  @@index([stellarAddress(ops: raw("gin_trgm_ops"))], type: Gin)
+  @@index([displayName(ops: raw("gin_trgm_ops"))], type: Gin)
+  @@index([bio(ops: raw("gin_trgm_ops"))], type: Gin)
 }
 
 // ---------------------------------------------------------------------------
@@ -98,6 +104,10 @@ model Job {
   @@index([tags(ops: ArrayOps)], type: Gin)
   @@index([isVerified])
   @@index([archivedAt])
+  // GET /api/jobs?q=… is `title ILIKE '%q%' OR description ILIKE '%q%'`, which
+  // only trigram indexes can serve (issue #460).
+  @@index([title(ops: raw("gin_trgm_ops"))], type: Gin)
+  @@index([description(ops: raw("gin_trgm_ops"))], type: Gin)
 }
 
 enum JobStatus {

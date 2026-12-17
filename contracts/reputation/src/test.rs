@@ -50,8 +50,8 @@ fn setup() -> Fx {
         .address();
     StellarAssetClient::new(&env, &token).mint(&client, &10_000);
 
-    let escrow = env.register(EscrowContract, ());
-    let reputation = env.register(ReputationContract, ());
+    let escrow = env.register(EscrowContract, (&admin,));
+    let reputation = env.register(ReputationContract, (&admin,));
     // The escrow's `init` rejects the escrow's own address (or an account) as the
     // dispute contract, so use a distinct registered contract as the placeholder.
     EscrowContractClient::new(&env, &escrow).init(&admin, &reputation);
@@ -224,7 +224,7 @@ fn zero_weight_rating_is_stored_but_not_counted() {
         expiry: 10_000,
     });
 
-    let reputation = env.register(ReputationContract, ());
+    let reputation = env.register(ReputationContract, (&admin,));
     let rep = ReputationContractClient::new(&env, &reputation);
     rep.init(&admin, &escrow);
 
@@ -480,7 +480,7 @@ fn get_aggregate_does_not_call_the_escrow() {
         expiry: 10_000,
     });
 
-    let reputation = env.register(ReputationContract, ());
+    let reputation = env.register(ReputationContract, (&admin,));
     let rep = ReputationContractClient::new(&env, &reputation);
     rep.init(&admin, &escrow);
 
@@ -523,12 +523,27 @@ fn rated_event_carries_resulting_aggregate() {
 // ---------------------------------------------------------------------------
 
 #[test]
+fn init_rejects_a_front_runner() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let admin = Address::generate(&env);
+    let reputation = env.register(ReputationContract, (&admin,));
+    let client = ReputationContractClient::new(&env, &reputation);
+    let attacker = Address::generate(&env);
+    let escrow = Address::generate(&env);
+    let res = client.try_init(&attacker, &escrow);
+    assert!(matches!(res, Err(Ok(ReputationError::Unauthorized))));
+    // The deployer can still initialize afterwards.
+    client.init(&admin, &escrow);
+}
+
+#[test]
 #[should_panic]
 fn init_requires_admin_auth() {
     // Fresh env with no mocked auths: `admin.require_auth()` must panic.
     let env = Env::default();
-    let reputation = env.register(ReputationContract, ());
     let admin = Address::generate(&env);
+    let reputation = env.register(ReputationContract, (&admin,));
     let escrow = Address::generate(&env);
     ReputationContractClient::new(&env, &reputation).init(&admin, &escrow);
 }
@@ -537,7 +552,7 @@ fn init_requires_admin_auth() {
 fn set_escrow_contract_before_init_is_rejected() {
     let env = Env::default();
     env.mock_all_auths();
-    let reputation = env.register(ReputationContract, ());
+    let reputation = env.register(ReputationContract, (Address::generate(&env),));
     let escrow = Address::generate(&env);
     let res = ReputationContractClient::new(&env, &reputation).try_set_escrow_contract(&escrow);
     assert!(matches!(res, Err(Ok(ReputationError::NotInitialized))));
@@ -567,7 +582,7 @@ fn set_escrow_contract_updates_the_trusted_contract() {
         expiry: 10_000,
     });
 
-    let reputation = env.register(ReputationContract, ());
+    let reputation = env.register(ReputationContract, (&admin,));
     let rep = ReputationContractClient::new(&env, &reputation);
     rep.init(&admin, &unavailable_escrow);
     rep.set_escrow_contract(&escrow);
@@ -636,7 +651,7 @@ fn mock_rep<'a>(
         expiry: 10_000,
     });
 
-    let reputation = env.register(ReputationContract, ());
+    let reputation = env.register(ReputationContract, (&admin,));
     let rep = ReputationContractClient::new(env, &reputation);
     rep.init(&admin, &escrow);
     (rep, mock, client, freelancer)
@@ -720,7 +735,7 @@ fn token_without_decimals_is_rejected() {
 fn set_code_before_init_is_rejected() {
     let env = Env::default();
     env.mock_all_auths();
-    let reputation = env.register(ReputationContract, ());
+    let reputation = env.register(ReputationContract, (Address::generate(&env),));
     let hash = BytesN::from_array(&env, &[7u8; 32]);
     let res = ReputationContractClient::new(&env, &reputation).try_set_code(&hash);
     assert!(matches!(res, Err(Ok(ReputationError::NotInitialized))));

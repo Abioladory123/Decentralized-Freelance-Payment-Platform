@@ -103,6 +103,8 @@ pub enum DataKey {
     DisputeInitiator(u64),
     /// Bond amount currently escrowed for an escrow (0 when none/forfeited).
     DisputeBond(u64),
+    /// The only address `init` accepts as admin, set by the constructor.
+    ExpectedAdmin,
 }
 
 /// A queued dispute-contract rotation awaiting its timelock.
@@ -323,6 +325,14 @@ pub struct EscrowContract;
 
 #[contractimpl]
 impl EscrowContract {
+    /// Runs inside the deploy transaction and records who may call `init`, so
+    /// nobody else can claim a freshly deployed contract in between.
+    pub fn __constructor(env: Env, admin: Address) {
+        env.storage()
+            .instance()
+            .set(&DataKey::ExpectedAdmin, &admin);
+    }
+
     /// One-time initialization.
     ///
     /// - `admin`            – address allowed to rotate the dispute contract.
@@ -333,6 +343,10 @@ impl EscrowContract {
         admin.require_auth();
         if env.storage().instance().has(&DataKey::Admin) {
             return Err(EscrowError::AlreadyInitialized);
+        }
+        let expected: Option<Address> = env.storage().instance().get(&DataKey::ExpectedAdmin);
+        if expected != Some(admin.clone()) {
+            return Err(EscrowError::Unauthorized);
         }
         Self::validate_dispute_contract(&env, &admin, &dispute_contract)?;
         env.storage().instance().set(&DataKey::Admin, &admin);

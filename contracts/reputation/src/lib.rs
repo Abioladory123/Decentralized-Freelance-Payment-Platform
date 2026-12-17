@@ -91,6 +91,8 @@ pub enum DataKey {
     RatingCounted(Address, Address, u64),
     /// ratee → the maintained weighted aggregate.
     Aggregate(Address),
+    /// The only address `init` accepts as admin, set by the constructor.
+    ExpectedAdmin,
     Admin,
     EscrowContract,
 }
@@ -154,9 +156,21 @@ pub struct ReputationContract;
 
 #[contractimpl]
 impl ReputationContract {
+    /// Runs inside the deploy transaction and records who may call `init`, so
+    /// nobody else can claim a freshly deployed contract in between.
+    pub fn __constructor(env: Env, admin: Address) {
+        env.storage()
+            .instance()
+            .set(&DataKey::ExpectedAdmin, &admin);
+    }
+
     /// One-time initialisation: set the admin and the trusted escrow contract.
     pub fn init(env: Env, admin: Address, escrow_contract: Address) -> Result<(), ReputationError> {
         admin.require_auth();
+        let expected: Option<Address> = env.storage().instance().get(&DataKey::ExpectedAdmin);
+        if expected != Some(admin.clone()) {
+            return Err(ReputationError::Unauthorized);
+        }
         if env.storage().instance().has(&DataKey::Admin) {
             return Err(ReputationError::AlreadyInitialized);
         }

@@ -44,6 +44,11 @@ stellar keys generate deployer --network testnet --fund
 scripts/deploy_testnet.sh
 ```
 
+Each contract takes the admin as a constructor argument at deploy time
+(`stellar contract deploy ... -- --admin <ADMIN>`), and `init` rejects any other
+admin, so a fresh deployment cannot be claimed by someone else before it is
+initialized.
+
 This builds the Wasm, deploys escrow/dispute/reputation, initializes them
 (`escrow.init(admin, dispute)`,
 `dispute.init(admin, arbitrators=[admin], threshold=1)`,

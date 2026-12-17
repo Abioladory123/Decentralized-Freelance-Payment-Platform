@@ -150,6 +150,8 @@ export enum DisputeErrorCode {
   Paused = 14,
   ArbitratorExists = 15,
   ArbitratorNotFound = 16,
+  InvalidShares = 17,
+  InvalidReason = 18,
 }
 
 export enum ReputationErrorCode {
