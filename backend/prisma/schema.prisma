@@ -770,16 +770,21 @@ model Deliverable {
 model WebhookSubscription {
   id        String   @id @default(cuid())
   url       String
+  /// Signing secret. Only ever returned to the owner at creation/rotation time.
   secret    String
   events    String[] @default(["*"])
   isActive  Boolean  @default(true)
-  userId    String?
-  user      User?    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// Owning user. Required: every subscription is scoped to an authenticated owner.
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+  /// Last time the signing secret was rotated (issue #491).
+  rotatedAt DateTime?
 
   @@index([isActive])
   @@index([userId])
+  @@index([userId, isActive])
 }
 
 // ---------------------------------------------------------------------------

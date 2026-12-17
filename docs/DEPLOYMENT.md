@@ -199,10 +199,14 @@ Build is `backend/Dockerfile`; it executes `node dist/server.js`. Attach a Postg
 | `ARBITRATOR_ADDRESSES` | comma-separated panel addresses allowed to call `POST /api/disputes/:id/resolve`. Set it alongside the contract ids; empty **disables** the route (it fails closed) |
 | `DEPLOYMENTS_FILE` | optional path to the deploy record for the startup freshness check; defaults to `deployments/testnet.json` |
 | `CORS_ORIGIN` | explicit `https://` origin(s), e.g. `https://your-app.vercel.app`. Required in production: empty, `*`, `http://` or localhost stops the backend at startup |
-| `METRICS_TOKEN` or `METRICS_USER` + `METRICS_PASSWORD` | **required in production** to protect `/metrics`; the endpoint fails closed if unset |
+| `METRICS_TOKEN` or `METRICS_USER` + `METRICS_PASSWORD` | **required in production** to protect `/metrics`; the endpoint fails closed (HTTP 401/503) if unset. Credentials are accepted **only** via the `Authorization` header (`Bearer <token>` or HTTP Basic) — query-string tokens such as `?token=` are rejected and never logged. Comparisons use constant-time digest checks. For local development only, set `METRICS_ALLOW_UNAUTHENTICATED=true` to explicitly opt in to an unauthenticated `/metrics`; this flag is ignored in production |
+=======
 | `FRONTEND_URL` | `https://` origin used in email links (no localhost in production) |
 | `USDC_CONTRACT_ID` / `XLM_CONTRACT_ID` | at least one valid asset contract ID is required in production; all configured contract IDs must be distinct valid `C...` strkeys |
 | `ALERT_WEBHOOK_URL` | optional `https://` webhook for indexer and SLO alerts |
+| `WEBHOOK_ALLOW_HTTP` | development-only opt-in that permits plain `http://` webhook targets (default `false`; ignored in production) |
+| `WEBHOOK_ALLOWED_HOSTS` | optional comma-separated allowlist of additional webhook hostnames; private/loopback/link-local/metadata targets remain blocked |
+=======
 | `INDEXER_POLL_INTERVAL_MS` | `5000` is fine; raise it to reduce RPC traffic |
 | `AUTH_RATE_LIMIT_MAX` / `AUTH_RATE_LIMIT_WINDOW_MS` | Per-IP budget for each wallet-auth route, counted separately (default `10` per `60000` ms). Raise it only if a shared NAT makes legitimate logins collide |
 | `REDIS_URL` | Enables shared rate limits, one-time SSE stream tickets, and cross-replica message pub/sub. Recommended for any multi-replica deployment; without it fan-out and tickets are process-local |
@@ -240,6 +244,44 @@ Consequences for hosts:
 - Nothing in either container needs a writable image layer; if you add file
   logging or uploads, give the path an explicit owner (`COPY --chown=...`)
   rather than reverting to root.
+
+### Metrics endpoint authentication (issue #490)
+
+`GET /metrics` exposes internal route names, counters and potentially user/escrow
+identifiers, so it is protected by `metricsAuth` (`backend/src/middleware/metricsAuth.ts`):
+
+- **Fail closed.** When `METRICS_TOKEN` (or `METRICS_USER` + `METRICS_PASSWORD`) is
+  unset, requests are denied (401/503) instead of being allowed through. Production
+  startup config validation refuses to boot with unauthenticated metrics.
+- **Header-only credentials.** Supply the token as `Authorization: Bearer <token>`
+  or HTTP Basic credentials. Tokens in query strings (`?token=...`) are rejected
+  outright so they cannot leak via access logs, proxies or referrers.
+- **Constant-time comparison.** Credentials are compared as fixed-length digests
+  using `crypto.timingSafeEqual`.
+- **Local development opt-in.** Set `METRICS_ALLOW_UNAUTHENTICATED=true` to allow
+  unauthenticated `/metrics` on a developer machine. The flag has no effect when
+  `NODE_ENV=production`.
+
+### Webhook delivery security policy (issue #492)
+
+Webhook subscriptions (`POST /api/webhooks`) and the delivery worker
+(`backend/src/lib/webhooks.ts`) enforce an SSRF-safe outbound policy:
+
+- **HTTPS required.** Subscription URLs must use `https://`. Plain `http://` is
+  rejected unless `WEBHOOK_ALLOW_HTTP=true` is set for local development.
+- **No embedded credentials.** URLs containing `user:pass@` are rejected.
+- **Private targets blocked.** After DNS resolution, every destination IP is
+  checked and loopback (`127.0.0.0/8`, `::1`), RFC1918 (`10/8`, `172.16/12`,
+  `192.168/16`), link-local/metadata (`169.254.0.0/16`, `fe80::/10`), multicast,
+  reserved and internal-only hostnames (`localhost`, `*.internal`, etc.) are
+  refused. Validation runs again at delivery time to defeat DNS rebinding.
+- **Redirects are not followed automatically.** Redirect targets are re-validated
+  against the same policy, or the delivery is failed.
+- **Bounded outbound requests.** Deliveries use a request timeout and a maximum
+  response body size so a slow or hostile endpoint cannot exhaust worker resources.
+- **Deployment allowlist.** Use `WEBHOOK_ALLOWED_HOSTS` to restrict or extend the
+  set of permitted webhook hostnames for a given deployment; private ranges stay
+  blocked regardless.
 
 ### Health and sanity checks after deploying
 
