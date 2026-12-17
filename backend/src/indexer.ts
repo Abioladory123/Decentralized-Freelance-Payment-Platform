@@ -74,7 +74,7 @@ import {
   maskAddresses,
 } from "./lib/notifications";
 import { invalidateFreelancerDirectory } from "./lib/cache";
-import { dispatchWebhooksForEvent } from "./lib/webhooks";
+import { enqueueWebhookEvent } from "./lib/webhooks";
 import {
   checkIndexerLagAlert,
   checkRetentionWindowAlert,
