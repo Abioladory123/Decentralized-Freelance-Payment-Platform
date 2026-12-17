@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { DisputeContractData } from "../hooks/useEscrow";
 
 // Hoisted so the vi.mock factories below can reference them.
@@ -1523,5 +1523,272 @@ describe("JobDetail dispute finalization (#512)", () => {
 
     expect(await screen.findByText(/Only an arbitrator panel member can finalize/i)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Finalize Resolution" })).toBeNull();
+  });
+});
+
+describe("JobDetail deliverable upload safeguards (Issue #451)", () => {
+  const VERIFIER = "GBPLJHDI6RPLS4EEJJTM7EVEV3UNTXLFAACWA63QSTHGLWH5RO3LQ75B";
+
+  beforeEach(() => {
+    h.wallet.publicKey = FREELANCER;
+    h.escrow.getEscrow.mockResolvedValue(ACTIVE);
+    h.fetchJobByEscrow.mockResolvedValue({ id: "job-1", escrowId: 7 });
+    h.fetchJob.mockReset();
+    h.fetchJob.mockResolvedValue({
+      id: "job-1",
+      milestones: [{ id: "m-1", index: 0, deliverables: [] }],
+    });
+    h.uploadJobMilestoneDeliverable.mockReset();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  async function openDeliverableForm(): Promise<HTMLInputElement> {
+    render(<JobDetail />);
+    const attach = await screen.findByRole("button", { name: "Attach Deliverable" });
+    fireEvent.click(attach);
+    return screen.getByLabelText(/Select File/) as HTMLInputElement;
+  }
+
+  function oversizedPdf(): File {
+    const file = new File(["x"], "huge.pdf", { type: "application/pdf" });
+    Object.defineProperty(file, "size", { value: 5 * 1024 * 1024 + 1 });
+    return file;
+  }
+
+  function submitDeliverableForm(): void {
+    const button = screen.getByRole("button", { name: /Upload|Retry|Uploading/ });
+    const form = button.closest("form");
+    if (!form) throw new Error("deliverable form not found");
+    fireEvent.submit(form);
+  }
+
+  it("rejects an oversized file before FileReader or the API runs", async () => {
+    const readSpy = vi
+      .spyOn(FileReader.prototype, "readAsDataURL")
+      .mockImplementation(() => {});
+    const input = await openDeliverableForm();
+
+    fireEvent.change(input, { target: { files: [oversizedPdf()] } });
+
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect(screen.getByRole("alert").textContent).toContain("too large");
+    expect(readSpy).not.toHaveBeenCalled();
+    expect(h.uploadJobMilestoneDeliverable).not.toHaveBeenCalled();
+    expect(
+      (screen.getByRole("button", { name: "Upload Deliverable" }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+  });
+
+  it("shows progress, disables controls during upload and refreshes deliverables on success", async () => {
+    let finishRead: (() => void) | undefined;
+    vi.spyOn(FileReader.prototype, "readAsDataURL").mockImplementation(function (
+      this: FileReader,
+    ) {
+      Object.defineProperty(this, "result", {
+        configurable: true,
+        value: "data:application/pdf;base64,JVBERi0=",
+      });
+      queueMicrotask(() => {
+        this.onprogress?.({
+          lengthComputable: true,
+          loaded: 40,
+          total: 100,
+        } as ProgressEvent<FileReader>);
+        finishRead = () => {
+          this.onload?.(new ProgressEvent("load") as ProgressEvent<FileReader>);
+        };
+      });
+    });
+    let resolveUpload: ((value: unknown) => void) | undefined;
+    h.uploadJobMilestoneDeliverable.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveUpload = resolve;
+        }),
+    );
+
+    const input = await openDeliverableForm();
+    const file = new File(["hello"], "brief.pdf", { type: "application/pdf" });
+    fireEvent.change(input, { target: { files: [file] } });
+    fireEvent.change(screen.getByLabelText(/Description \(optional\)/), {
+      target: { value: "Final notes" },
+    });
+    submitDeliverableForm();
+
+    const progress = await screen.findByRole("progressbar", {
+      name: "Deliverable upload progress",
+    });
+    await waitFor(() => expect(progress.getAttribute("value")).toBe("40"));
+    expect(screen.getByRole("status").textContent).toContain("Reading file");
+    const busyButton = screen.getByRole("button", {
+      name: "Uploading…",
+    }) as HTMLButtonElement;
+    expect(busyButton.disabled).toBe(true);
+    expect(input.disabled).toBe(true);
+
+    await act(async () => {
+      finishRead?.();
+    });
+    await waitFor(() =>
+      expect(h.uploadJobMilestoneDeliverable).toHaveBeenCalledWith(
+        "job-1",
+        0,
+        expect.objectContaining({
+          fileName: "brief.pdf",
+          fileUrl: "data:application/pdf;base64,JVBERi0=",
+          description: "Final notes",
+        }),
+        "jwt-1",
+        expect.objectContaining({ signal: expect.any(AbortSignal) }),
+      ),
+    );
+    expect(screen.getByRole("status").textContent).toContain("Uploading");
+
+    h.fetchJob.mockResolvedValue({
+      id: "job-1",
+      milestones: [
+        {
+          id: "m-1",
+          index: 0,
+          deliverables: [
+            {
+              id: "d-server",
+              milestoneId: "m-1",
+              fileName: "persisted-after-refresh.pdf",
+              fileUrl: "data:application/pdf;base64,JVBERi0=",
+              description: "Final notes",
+              createdAt: "2026-12-17T12:00:00.000Z",
+            },
+          ],
+        },
+      ],
+    });
+    await act(async () => {
+      resolveUpload?.({
+        id: "d-new",
+        milestoneId: "m-1",
+        fileName: "optimistic.pdf",
+        fileUrl: "data:application/pdf;base64,JVBERi0=",
+        createdAt: "2026-12-17T12:00:00.000Z",
+      });
+    });
+
+    expect(await screen.findByText("persisted-after-refresh.pdf")).toBeTruthy();
+    expect(h.fetchJob).toHaveBeenLastCalledWith("job-1");
+    expect(await screen.findByText("Deliverable attached successfully!")).toBeTruthy();
+  });
+
+  it("surfaces the server validation error and keeps the file for retry", async () => {
+    vi.spyOn(FileReader.prototype, "readAsDataURL").mockImplementation(function (
+      this: FileReader,
+    ) {
+      Object.defineProperty(this, "result", {
+        configurable: true,
+        value: "data:application/pdf;base64,JVBERi0=",
+      });
+      queueMicrotask(() => {
+        this.onload?.(new ProgressEvent("load") as ProgressEvent<FileReader>);
+      });
+    });
+    h.uploadJobMilestoneDeliverable.mockRejectedValueOnce(
+      new Error("Deliverable file is too large. The maximum size is 5 MB."),
+    );
+
+    const input = await openDeliverableForm();
+    const file = new File(["hello"], "retry.pdf", { type: "application/pdf" });
+    fireEvent.change(input, { target: { files: [file] } });
+    submitDeliverableForm();
+
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      "Deliverable file is too large. The maximum size is 5 MB.",
+    );
+    const retry = screen.getByRole("button", { name: "Retry Upload" }) as HTMLButtonElement;
+    expect(retry.disabled).toBe(false);
+    expect(input.disabled).toBe(false);
+    expect(screen.queryByRole("progressbar", { name: "Deliverable upload progress" })).toBeNull();
+
+    h.uploadJobMilestoneDeliverable.mockResolvedValueOnce({
+      id: "d-new",
+      milestoneId: "m-1",
+      fileName: "retry.pdf",
+      fileUrl: "data:application/pdf;base64,JVBERi0=",
+      createdAt: "2026-12-17T12:00:00.000Z",
+    });
+    expect(retry.closest("form")).toBeTruthy();
+    submitDeliverableForm();
+
+    await waitFor(() => expect(h.uploadJobMilestoneDeliverable).toHaveBeenCalledTimes(2));
+    expect(await screen.findByText("Deliverable attached successfully!")).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("aborts an in-flight FileReader when the page unmounts", async () => {
+    vi.spyOn(FileReader.prototype, "readAsDataURL").mockImplementation(() => {});
+    const abortSpy = vi
+      .spyOn(FileReader.prototype, "abort")
+      .mockImplementation(() => {});
+    const { unmount } = render(<JobDetail />);
+    fireEvent.click(await screen.findByRole("button", { name: "Attach Deliverable" }));
+    const input = screen.getByLabelText(/Select File/) as HTMLInputElement;
+    fireEvent.change(input, {
+      target: { files: [new File(["hello"], "brief.pdf", { type: "application/pdf" })] },
+    });
+    submitDeliverableForm();
+    await waitFor(() =>
+      expect(screen.getByRole("progressbar", { name: "Deliverable upload progress" })).toBeTruthy(),
+    );
+
+    unmount();
+
+    expect(abortSpy).toHaveBeenCalled();
+  });
+
+  it("aborts and resets an in-flight upload when the wallet changes", async () => {
+    vi.spyOn(FileReader.prototype, "readAsDataURL").mockImplementation(() => {});
+    const abortSpy = vi
+      .spyOn(FileReader.prototype, "abort")
+      .mockImplementation(() => {});
+    const { rerender } = render(<JobDetail />);
+    fireEvent.click(await screen.findByRole("button", { name: "Attach Deliverable" }));
+    const input = screen.getByLabelText(/Select File/) as HTMLInputElement;
+    fireEvent.change(input, {
+      target: { files: [new File(["hello"], "brief.pdf", { type: "application/pdf" })] },
+    });
+    submitDeliverableForm();
+    await waitFor(() =>
+      expect(screen.getByRole("progressbar", { name: "Deliverable upload progress" })).toBeTruthy(),
+    );
+
+    h.wallet.publicKey = CLIENT;
+    rerender(<JobDetail />);
+
+    expect(abortSpy).toHaveBeenCalled();
+    expect(screen.queryByRole("progressbar", { name: "Deliverable upload progress" })).toBeNull();
+  });
+
+  it("displays verification source, verifier and timestamp on the job detail", async () => {
+    h.wallet.publicKey = CLIENT;
+    const verifiedAt = "2026-12-17T12:00:00.000Z";
+    const verifiedJob = {
+      id: "job-1",
+      escrowId: 7,
+      isVerified: true,
+      verificationSource: "SCF Grant",
+      verifiedBy: VERIFIER,
+      verifiedAt,
+    };
+    h.fetchJobByEscrow.mockResolvedValue(verifiedJob);
+    h.fetchJob.mockResolvedValue(verifiedJob);
+
+    render(<JobDetail />);
+
+    const provenance = await screen.findByTestId("verification-provenance");
+    expect(provenance.textContent).toContain("Verified by");
+    expect(provenance.querySelector(`code[title="${VERIFIER}"]`)).toBeTruthy();
+    expect(provenance.querySelector("time")?.getAttribute("dateTime")).toBe(verifiedAt);
+    expect(screen.getByText("SCF Grant")).toBeTruthy();
   });
 });

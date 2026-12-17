@@ -43,6 +43,7 @@ import {
 } from "../lib/schemas";
 import { isSkillTag, SKILL_TAGS, SKILL_TAG_SLUGS } from "../lib/tags";
 import { isListed, parseList } from "../lib/access";
+import { sanitizedTextSchema } from "../lib/sanitizeSchema";
 import { getArbitratorPanel } from "../lib/arbitratorPanel";
 import { notifyProposalSubmitted, notifyJobAssigned } from "../lib/notifications";
 
@@ -705,50 +706,108 @@ jobsRouter.get("/:jobId/milestones/:index/deliverables", requireAuth, async (req
 
 export const verifyJobSchema = z.object({
   isVerified: z.boolean().default(true),
-  verificationSource: z.string().trim().min(1).max(100).nullable().optional(),
+  verificationSource: sanitizedTextSchema({ min: 1, max: 100 }).nullable().optional(),
+  reason: sanitizedTextSchema({ max: 500 }).optional(),
 });
 
-const requireAdmin: RequestHandler = (_req, res, next) => {
-  const admins = parseList(config.INDEXER_ADMIN_ADDRESSES);
-  if (admins.length === 0) {
-    return next(new AppError(503, "Administration is unavailable: no admins configured"));
+const requireVerifier: RequestHandler = (_req, res, next) => {
+  const verifiers = parseList(config.JOB_VERIFIER_ADDRESSES);
+  if (verifiers.length === 0) {
+    return next(new AppError(503, "Verification is unavailable: no verifiers configured"));
   }
-  if (!isListed(res.locals.stellarAddress, admins)) {
-    return next(new AppError(403, "Only a configured admin can verify jobs"));
+  if (!isListed(res.locals.stellarAddress, verifiers)) {
+    return next(new AppError(403, "Only a configured verifier can verify jobs"));
   }
   next();
 };
 
-// PATCH /api/jobs/:id/verify (issue #314)
+// PATCH /api/jobs/:id/verify (issue #314; verifier identity/audit trail #452)
 jobsRouter.patch(
   "/:id/verify",
   requireAuth,
-  requireAdmin,
+  requireVerifier,
   validate(verifyJobSchema),
   async (req, res, next) => {
     try {
-      const { isVerified, verificationSource } = req.body;
-      const existing = await prisma.job.findUnique({
-        where: { id: req.params.id },
-      });
-      if (!existing) {
-        throw new AppError(404, "Job not found");
-      }
+      const { isVerified, verificationSource, reason } = req.body;
+      const actorAddress = res.locals.stellarAddress;
+      const now = new Date();
 
-      const updated = await prisma.job.update({
-        where: { id: req.params.id },
-        data: {
-          isVerified,
-          verificationSource: isVerified ? (verificationSource ?? "Stellar Community Fund") : null,
-        },
-        include: {
-          milestones: { orderBy: { index: "asc" } },
-          client: { select: { id: true, stellarAddress: true, displayName: true } },
-          freelancer: { select: { id: true, stellarAddress: true, displayName: true } },
-        },
+      const updated = await prisma.$transaction(async (tx) => {
+        const existing = await tx.job.findUnique({
+          where: { id: req.params.id },
+        });
+        if (!existing) {
+          throw new AppError(404, "Job not found");
+        }
+
+        const nextSource = isVerified
+          ? (verificationSource ?? "Stellar Community Fund")
+          : null;
+
+        const job = await tx.job.update({
+          where: { id: req.params.id },
+          data: {
+            isVerified,
+            verificationSource: nextSource,
+            verifiedBy: isVerified ? actorAddress : null,
+            verifiedAt: isVerified ? now : null,
+          },
+          include: {
+            milestones: { orderBy: { index: "asc" } },
+            client: { select: { id: true, stellarAddress: true, displayName: true } },
+            freelancer: { select: { id: true, stellarAddress: true, displayName: true } },
+          },
+        });
+
+        await tx.jobVerificationAudit.create({
+          data: {
+            jobId: existing.id,
+            actorAddress,
+            previousIsVerified: Boolean(existing.isVerified),
+            previousVerificationSource: existing.verificationSource ?? null,
+            newIsVerified: isVerified,
+            newVerificationSource: nextSource,
+            reason: reason || null,
+            createdAt: now,
+          },
+        });
+
+        return job;
       });
 
       res.json(updated);
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+// GET /api/jobs/:id/verification-audit
+jobsRouter.get(
+  "/:id/verification-audit",
+  requireAuth,
+  requireVerifier,
+  async (req, res, next) => {
+    try {
+      const job = await prisma.job.findUnique({
+        where: { id: req.params.id },
+        select: {
+          id: true,
+          isVerified: true,
+          verificationSource: true,
+          verifiedBy: true,
+          verifiedAt: true,
+        },
+      });
+      if (!job) throw new AppError(404, "Job not found");
+
+      const audits = await prisma.jobVerificationAudit.findMany({
+        where: { jobId: job.id },
+        orderBy: { createdAt: "desc" },
+      });
+
+      res.json({ ...job, audits });
     } catch (err) {
       next(err);
     }

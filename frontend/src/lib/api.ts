@@ -342,23 +342,43 @@ export interface JobListQuery {
   tag?: string;
   /** Filter by community / grant verification status (issue #314). */
   isVerified?: boolean;
+  /** Payment asset symbol, e.g. `USDC` or `XLM` (issue #454). */
+  asset?: string;
+  /** Inclusive lower bound for job creation date (ISO date or timestamp). */
+  createdAfter?: string;
+  /** Inclusive upper bound for job creation date (ISO date or timestamp). */
+  createdBefore?: string;
   /** Keyword search across title + description (issue #62). */
   q?: string;
   /** `newest` | `oldest` | `amount_desc` | `amount_asc` (issue #62). */
   sort?: string;
+  /** Field-based sorting (issue #265/#454). */
+  sortBy?: string;
+  /** Direction for `sortBy` (`asc` | `desc`). */
+  sortOrder?: string;
   page?: number;
   limit?: number;
+}
+
+function setTrimmedParam(params: URLSearchParams, key: string, value: string | undefined): void {
+  const trimmed = value?.trim();
+  if (trimmed) params.set(key, trimmed);
 }
 
 /** Build the `/api/jobs` query string, omitting empty filters. */
 export function buildJobsQuery(query: JobListQuery = {}): string {
   const params = new URLSearchParams();
-  if (query.status) params.set("status", query.status);
-  if (query.client) params.set("client", query.client);
-  if (query.freelancer) params.set("freelancer", query.freelancer);
-  if (query.q) params.set("q", query.q);
-  if (query.sort) params.set("sort", query.sort);
-  if (query.tag) params.set("tag", query.tag);
+  setTrimmedParam(params, "status", query.status);
+  setTrimmedParam(params, "client", query.client);
+  setTrimmedParam(params, "freelancer", query.freelancer);
+  setTrimmedParam(params, "q", query.q);
+  setTrimmedParam(params, "sort", query.sort);
+  setTrimmedParam(params, "tag", query.tag);
+  setTrimmedParam(params, "asset", query.asset);
+  setTrimmedParam(params, "createdAfter", query.createdAfter);
+  setTrimmedParam(params, "createdBefore", query.createdBefore);
+  setTrimmedParam(params, "sortBy", query.sortBy);
+  setTrimmedParam(params, "sortOrder", query.sortOrder);
   if (query.isVerified !== undefined) params.set("isVerified", String(query.isVerified));
   if (query.page !== undefined) params.set("page", String(query.page));
   if (query.limit !== undefined) params.set("limit", String(query.limit));
@@ -425,9 +445,12 @@ export interface JobApi {
   /** Curated skill-tag slugs (see lib/tags.ts); issue #70. */
   tags?: string[];
   totalAmount: string | number;
-  /** Verified ecosystem or SCF grant badge metadata (issue #314). */
+  /** Verified ecosystem or SCF grant badge metadata (issue #314, #452). */
   isVerified?: boolean;
   verificationSource?: string | null;
+  /** Verifier identity and timestamp of the current verification state (#452). */
+  verifiedBy?: string | null;
+  verifiedAt?: string | null;
   /** ISO timestamp the off-chain record was created; used to order history. */
   createdAt?: string;
   client?: { stellarAddress: string; displayName?: string | null } | null;
@@ -1707,6 +1730,7 @@ export async function uploadJobMilestoneDeliverable(
     description?: string;
   },
   token: string,
+  options?: { signal?: AbortSignal },
 ): Promise<DeliverableApi> {
   const res = await apiFetchWithAuth(
     undefined,
@@ -1718,6 +1742,7 @@ export async function uploadJobMilestoneDeliverable(
         Authorization: `Bearer ${token}`,
       },
       body: JSON.stringify(input),
+      ...(options?.signal ? { signal: options.signal } : {}),
     },
     token,
   );

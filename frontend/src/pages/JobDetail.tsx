@@ -36,7 +36,7 @@
  *   reported as "not found" or "unavailable" rather than blaming the id.
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import Layout from "../components/Layout";
 import StatusBadge from "../components/StatusBadge";
@@ -73,7 +73,7 @@ import {
   type DisputeEconomicsApi,
   type JobApi,
 } from "../lib/api";
-import { formatDeadline, formatRemaining, secondsUntil } from "../lib/time";
+import { formatDateTime, formatDeadline, formatRemaining, secondsUntil } from "../lib/time";
 import { parseEscrowId, parseOnChainDisputeId } from "../lib/escrowId";
 import {
   DEFAULT_RECOVERY_TTL_MS,
@@ -99,6 +99,78 @@ const ALREADY_RATED = 5;
 const MIN_REASON = 10;
 
 const SCORES = [1, 2, 3, 4, 5];
+
+/** Mirrors the deliverable size limit enforced by the API (`sanitizeDeliverable`). */
+const MAX_DELIVERABLE_BYTES = 5 * 1024 * 1024;
+const DELIVERABLE_TOO_LARGE_MESSAGE =
+  "Deliverable file is too large. The maximum size is 5 MB.";
+
+function abortError(): Error {
+  if (typeof DOMException !== "undefined") {
+    return new DOMException("Upload cancelled", "AbortError");
+  }
+  const err = new Error("Upload cancelled");
+  err.name = "AbortError";
+  return err;
+}
+
+function readFileAsDataUrlWithProgress(
+  file: File,
+  onProgress: (percent: number) => void,
+  signal: AbortSignal,
+  registerReader: (reader: FileReader | null) => void,
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    if (file.size > MAX_DELIVERABLE_BYTES) {
+      reject(new Error(DELIVERABLE_TOO_LARGE_MESSAGE));
+      return;
+    }
+    if (signal.aborted) {
+      reject(abortError());
+      return;
+    }
+    const reader = new FileReader();
+    registerReader(reader);
+
+    const cleanup = () => {
+      signal.removeEventListener("abort", handleAbort);
+      registerReader(null);
+    };
+    const handleAbort = () => {
+      try {
+        reader.abort();
+      } catch {
+        // The reader may already have settled.
+      }
+      cleanup();
+      reject(abortError());
+    };
+    signal.addEventListener("abort", handleAbort, { once: true });
+
+    reader.onprogress = (event) => {
+      if (!signal.aborted && event.lengthComputable && event.total > 0) {
+        onProgress(Math.min(100, Math.round((event.loaded / event.total) * 100)));
+      }
+    };
+    reader.onload = () => {
+      cleanup();
+      if (signal.aborted) {
+        reject(abortError());
+        return;
+      }
+      resolve(String(reader.result ?? ""));
+    };
+    reader.onerror = () => {
+      cleanup();
+      reject(reader.error ?? new Error("Failed to read file"));
+    };
+    reader.onabort = () => {
+      cleanup();
+      reject(abortError());
+    };
+    reader.readAsDataURL(file);
+  });
+}
 
 /**
  * JobDetail is keyed by the on-chain escrow id; the reputation API keys a rating
@@ -197,8 +269,13 @@ export default function JobDetail() {
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [deliverableDesc, setDeliverableDesc] = useState("");
   const [uploading, setUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [uploadSuccess, setUploadSuccess] = useState<string | null>(null);
+  const uploadAbortRef = useRef<AbortController | null>(null);
+  const activeReaderRef = useRef<FileReader | null>(null);
+  const uploadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const deliverableFileInputRef = useRef<HTMLInputElement | null>(null);
   // Cache for the off-chain job ID resolved from escrow ID to avoid redundant scans
   const [cachedJobId, setCachedJobId] = useState<string | null>(null);
   const [offChainJob, setOffChainJob] = useState<JobApi | null>(null);
@@ -215,6 +292,40 @@ export default function JobDetail() {
   const [partialError, setPartialError] = useState<string | null>(null);
 
   const escrowId = id ? parseEscrowId(id) : null;
+
+  const cancelActiveUpload = useCallback(() => {
+    if (uploadTimerRef.current !== null) {
+      clearTimeout(uploadTimerRef.current);
+      uploadTimerRef.current = null;
+    }
+    uploadAbortRef.current?.abort();
+    uploadAbortRef.current = null;
+    if (activeReaderRef.current) {
+      try {
+        activeReaderRef.current.abort();
+      } catch {
+        // Ignore a reader that has already completed.
+      }
+      activeReaderRef.current = null;
+    }
+  }, []);
+
+  // Abort and clear any in-flight upload when the wallet changes or the page
+  // unmounts; otherwise a late FileReader/API result could update stale state.
+  useEffect(() => {
+    cancelActiveUpload();
+    setUploading(false);
+    setUploadProgress(null);
+    setUploadError(null);
+    setUploadSuccess(null);
+    setSelectedFile(null);
+    setDeliverableDesc("");
+    setAttachingMilestoneIndex(null);
+    if (deliverableFileInputRef.current) deliverableFileInputRef.current.value = "";
+    return () => {
+      cancelActiveUpload();
+    };
+  }, [publicKey, escrowId, cancelActiveUpload]);
 
   const loadJobDeliverables = useCallback(async (jobIdToLoad: string) => {
     try {
@@ -899,23 +1010,60 @@ export default function JobDetail() {
     if (jobIdForRefresh) void loadJobDeliverables(jobIdForRefresh);
   }
 
+  function handleDeliverableFileChange(file: File | null) {
+    setUploadError(null);
+    setUploadSuccess(null);
+    setUploadProgress(null);
+    if (!file) {
+      setSelectedFile(null);
+      return;
+    }
+    if (file.size > MAX_DELIVERABLE_BYTES) {
+      setSelectedFile(null);
+      if (deliverableFileInputRef.current) deliverableFileInputRef.current.value = "";
+      setUploadError(DELIVERABLE_TOO_LARGE_MESSAGE);
+      return;
+    }
+    setSelectedFile(file);
+  }
+
   async function handleUploadDeliverable(e: React.FormEvent, milestoneIndex: number) {
     e.preventDefault();
     if (!selectedFile || !publicKey) return;
+    if (selectedFile.size > MAX_DELIVERABLE_BYTES) {
+      setSelectedFile(null);
+      if (deliverableFileInputRef.current) deliverableFileInputRef.current.value = "";
+      setUploadError(DELIVERABLE_TOO_LARGE_MESSAGE);
+      return;
+    }
+
+    cancelActiveUpload();
+    const controller = new AbortController();
+    uploadAbortRef.current = controller;
+    const file = selectedFile;
+    const description = deliverableDesc.trim();
     setUploading(true);
+    setUploadProgress(0);
     setUploadError(null);
     setUploadSuccess(null);
     try {
-      const fileUrl = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(reader.result as string);
-        reader.onerror = () => reject(new Error("Failed to read file"));
-        reader.readAsDataURL(selectedFile);
-      });
+      const fileUrl = await readFileAsDataUrlWithProgress(
+        file,
+        (percent) => {
+          if (!controller.signal.aborted) setUploadProgress(percent);
+        },
+        controller.signal,
+        (reader) => {
+          activeReaderRef.current = reader;
+        },
+      );
+      if (controller.signal.aborted) return;
+      setUploadProgress(100);
 
       let targetJobId = offChainJobId || cachedJobId;
       if (!targetJobId && escrowId !== null) {
         targetJobId = await findJobIdByEscrow(escrowId);
+        if (controller.signal.aborted) return;
         if (targetJobId) setCachedJobId(targetJobId);
       }
       if (!targetJobId) {
@@ -923,34 +1071,50 @@ export default function JobDetail() {
       }
 
       const token = await authenticate(publicKey, signMessage);
+      if (controller.signal.aborted) return;
       const newDeliv = await uploadJobMilestoneDeliverable(
         targetJobId,
         milestoneIndex,
         {
-          fileName: selectedFile.name,
+          fileName: file.name,
           fileUrl,
-          fileSize: selectedFile.size,
-          fileType: selectedFile.type,
-          description: deliverableDesc.trim() || undefined,
+          fileSize: file.size,
+          fileType: file.type,
+          description: description || undefined,
         },
         token,
+        { signal: controller.signal },
       );
+      if (controller.signal.aborted) return;
 
       setDeliverables((prev) => ({
         ...prev,
         [milestoneIndex]: [newDeliv, ...(prev[milestoneIndex] || [])],
       }));
+      // Re-read the off-chain job so the list reflects the server's persisted
+      // deliverables rather than relying on a manual page reload (#451).
+      await loadJobDeliverables(targetJobId);
+      if (controller.signal.aborted) return;
+
       setUploadSuccess("Deliverable attached successfully!");
       setSelectedFile(null);
       setDeliverableDesc("");
-      setTimeout(() => {
+      setUploadProgress(null);
+      if (deliverableFileInputRef.current) deliverableFileInputRef.current.value = "";
+      uploadTimerRef.current = setTimeout(() => {
+        uploadTimerRef.current = null;
         setAttachingMilestoneIndex(null);
         setUploadSuccess(null);
       }, 1500);
     } catch (err) {
+      if (controller.signal.aborted || (err instanceof Error && err.name === "AbortError")) {
+        return;
+      }
+      setUploadProgress(null);
       setUploadError(err instanceof Error ? err.message : "Failed to upload deliverable");
     } finally {
-      setUploading(false);
+      if (uploadAbortRef.current === controller) uploadAbortRef.current = null;
+      if (!controller.signal.aborted) setUploading(false);
     }
   }
 
@@ -1087,7 +1251,33 @@ export default function JobDetail() {
           <p>
             Status: <StatusBadge status={escrow.status} />
             {offChainJob?.isVerified && (
-              <> <StatusBadge status={offChainJob.verificationSource ?? "Verified Grant"} /></>
+              <>
+                {" "}
+                <StatusBadge status={offChainJob.verificationSource ?? "Verified Grant"} />
+                {(offChainJob.verifiedBy || offChainJob.verifiedAt) && (
+                  <span className="muted" data-testid="verification-provenance">
+                    {" "}
+                    {offChainJob.verifiedBy && (
+                      <>
+                        · Verified by{" "}
+                        <AddressField
+                          address={offChainJob.verifiedBy}
+                          label="Verifier address"
+                          truncate
+                        />
+                      </>
+                    )}
+                    {offChainJob.verifiedAt && (
+                      <>
+                        {" "}on{" "}
+                        <time dateTime={offChainJob.verifiedAt}>
+                          {formatDateTime(offChainJob.verifiedAt)}
+                        </time>
+                      </>
+                    )}
+                  </span>
+                )}
+              </>
             )}
           </p>
           {isRefunded && (
@@ -1366,10 +1556,12 @@ export default function JobDetail() {
                     <div style={{ marginTop: "0.5rem" }}>
                       <button
                         type="button"
+                        disabled={uploading}
                         onClick={() => {
                           setAttachingMilestoneIndex(attachingMilestoneIndex === i ? null : i);
                           setUploadError(null);
                           setUploadSuccess(null);
+                          setUploadProgress(null);
                         }}
                       >
                         {attachingMilestoneIndex === i
@@ -1380,6 +1572,7 @@ export default function JobDetail() {
                       {attachingMilestoneIndex === i && (
                         <form
                           onSubmit={(e) => void handleUploadDeliverable(e, i)}
+                          aria-busy={uploading}
                           style={{
                             marginTop: "0.5rem",
                             padding: "0.5rem",
@@ -1392,9 +1585,13 @@ export default function JobDetail() {
                             Select File
                             <br />
                             <input
+                              ref={deliverableFileInputRef}
                               type="file"
                               accept=".pdf,.png,.jpg,.jpeg,.zip"
-                              onChange={(e) => setSelectedFile(e.target.files?.[0] || null)}
+                              onChange={(e) =>
+                                handleDeliverableFileChange(e.target.files?.[0] || null)
+                              }
+                              disabled={uploading}
                               required
                             />
                           </label>
@@ -1408,8 +1605,27 @@ export default function JobDetail() {
                               onChange={(e) => setDeliverableDesc(e.target.value)}
                               placeholder="Notes about this deliverable…"
                               size={40}
+                              disabled={uploading}
                             />
                           </label>
+                          {uploading && (
+                            <div
+                              role="status"
+                              aria-live="polite"
+                              style={{ marginTop: "0.5rem" }}
+                            >
+                              <progress
+                                max={100}
+                                value={uploadProgress ?? 0}
+                                aria-label="Deliverable upload progress"
+                              />
+                              <span>
+                                {uploadProgress !== null && uploadProgress < 100
+                                  ? ` Reading file… ${uploadProgress}%`
+                                  : " Uploading…"}
+                              </span>
+                            </div>
+                          )}
                           {uploadError && (
                             <p
                               role="alert"
@@ -1430,7 +1646,11 @@ export default function JobDetail() {
                             className="btn-primary"
                             style={{ marginTop: "0.5rem" }}
                           >
-                            {uploading ? "Uploading…" : "Upload Deliverable"}
+                            {uploading
+                              ? "Uploading…"
+                              : uploadError && selectedFile
+                                ? "Retry Upload"
+                                : "Upload Deliverable"}
                           </button>
                         </form>
                       )}

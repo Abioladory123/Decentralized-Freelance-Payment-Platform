@@ -239,6 +239,29 @@ describe("POST /api/reputation — duplicate rating handling", () => {
     });
   });
 
+  it("sanitizes the rating comment before persisting it", async () => {
+    h.rating.findUnique.mockResolvedValue(null);
+    h.rating.create.mockResolvedValue({ id: "rating_3", score: 4, comment: "Great work" });
+
+    const res = await postRating({
+      jobId: "job_1",
+      rateeAddress: RATEE,
+      score: 4,
+      comment: "<script>alert(1)</script>Great <b>work</b>\u0000\nThanks",
+    });
+
+    expect(res.status).toBe(201);
+    expect(h.rating.create).toHaveBeenCalledWith({
+      data: {
+        jobId: "job_1",
+        raterId: "user_client",
+        rateeId: "user_fl",
+        score: 4,
+        comment: "Great work\nThanks",
+      },
+    });
+  });
+
   it("rejects a ratee who is not the job's other participant", async () => {
     const res = await postRating({ jobId: "job_1", rateeAddress: STRANGER, score: 5 });
 

@@ -35,6 +35,7 @@ import {
 } from "../lib/scval";
 import { formatAmount, getAsset, sumAmounts, toBaseUnits, UnknownAssetError } from "../lib/assets";
 import { parseDecimalToBaseUnits } from "../lib/decimal";
+import { sanitizedTextSchema } from "../lib/sanitizeSchema";
 import { buildEscrowReceipt } from "../lib/receipt";
 import { sendCachedJson } from "../lib/cache";
 import { buildTx } from "../lib/soroban";
@@ -187,7 +188,7 @@ escrowRouter.post("/build/create", requireAuth, validate(buildCreateSchema), asy
  * bounds are validated against the job's asset decimals at request time.
  */
 export const editableMilestoneSchema = z.object({
-  description: z.string().max(200).optional(),
+  description: sanitizedTextSchema({ max: 200 }).optional(),
   amount: z.union([
     z.string().regex(/^\d+(\.\d+)?$/, "Amount must be a non-negative decimal string"),
     z.number().finite().nonnegative(),
@@ -266,7 +267,7 @@ export const milestoneBatchOperationSchema = z.discriminatedUnion("type", [
       z.string().regex(/^\d+(\.\d+)?$/, "Amount must be a non-negative decimal string"),
       z.number().finite().nonnegative(),
     ]),
-    description: z.string().max(200).optional(),
+    description: sanitizedTextSchema({ max: 200 }).optional(),
     deadline: z.string().datetime().optional(),
     index: z.number().int().min(0).optional(),
   }),
@@ -279,7 +280,7 @@ export const milestoneBatchOperationSchema = z.discriminatedUnion("type", [
         z.number().finite().nonnegative(),
       ])
       .optional(),
-    description: z.string().max(200).optional(),
+    description: sanitizedTextSchema({ max: 200 }).optional(),
     deadline: z.string().datetime().optional(),
   }),
   z.object({

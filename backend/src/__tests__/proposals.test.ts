@@ -215,6 +215,64 @@ describe("Job Proposals API (Issue #63)", () => {
       );
     });
 
+    it("sanitizes coverLetter and rejects non-numeric proposedRate", async () => {
+      const token = await tokenFor(FREELANCER);
+      h.job.findUnique.mockResolvedValue({
+        id: "job_1",
+        status: "CREATED",
+        freelancerId: null,
+        client: { id: "client_user_id", stellarAddress: CLIENT },
+      });
+      h.user.upsert.mockResolvedValue({
+        id: "user_freelancer_id",
+        stellarAddress: FREELANCER,
+      });
+      h.proposal.create.mockResolvedValue({
+        id: "proposal_2",
+        jobId: "job_1",
+        freelancerId: "user_freelancer_id",
+        coverLetter: "Hello team!",
+        status: "PENDING",
+      });
+
+      const res = await fetch(`${baseUrl}/api/jobs/job_1/proposals`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          coverLetter: "<script>alert(1)</script>Hello <b>team</b>\u0000!",
+          proposedRate: "500",
+        }),
+      });
+
+      expect(res.status).toBe(201);
+      expect(h.proposal.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            coverLetter: "Hello team!",
+            proposedRate: "500",
+          }),
+        }),
+      );
+
+      h.proposal.create.mockClear();
+      const invalid = await fetch(`${baseUrl}/api/jobs/job_1/proposals`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          coverLetter: "Valid cover letter",
+          proposedRate: "<script>500</script>",
+        }),
+      });
+      expect(invalid.status).toBe(400);
+      expect(h.proposal.create).not.toHaveBeenCalled();
+    });
+
     it("returns 409 conflict when duplicate proposal submitted", async () => {
       const token = await tokenFor(FREELANCER);
       h.job.findUnique.mockResolvedValue({

@@ -13,6 +13,7 @@ import { Prisma } from "@prisma/client";
 import { config } from "../config";
 import { buildReputationSubmitArgs } from "../lib/scval";
 import { isValidStellarAddress } from "../lib/stellarAddress";
+import { sanitizedTextSchema } from "../lib/sanitizeSchema";
 import { REPUTATION_ERROR_MESSAGES } from "../lib/contractErrors";
 import { buildTx } from "../lib/soroban";
 import { computeWeightedAggregate } from "../lib/reputation";
@@ -29,7 +30,7 @@ export const submitSchema = z.object({
   jobId: z.string(),
   rateeAddress: z.string().refine(isValidStellarAddress, "Invalid Stellar address"),
   score: z.number().int().min(1).max(5),
-  comment: z.string().max(500).optional(),
+  comment: sanitizedTextSchema({ max: 500 }).optional(),
 });
 
 reputationRouter.post("/", requireAuth, validate(submitSchema), async (req, res, next) => {

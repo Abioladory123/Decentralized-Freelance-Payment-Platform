@@ -9,6 +9,7 @@
 import { z } from "zod";
 import { config } from "../config";
 import { MAX_DELIVERABLE_DATA_URL_LENGTH, sanitizeDeliverable } from "./sanitizer";
+import { sanitizedTextSchema } from "./sanitizeSchema";
 import { JobStatus } from "@prisma/client";
 import { isSkillTag, MAX_JOB_TAGS, SKILL_TAG_SLUGS } from "./tags";
 import { isValidStellarAddress } from "./stellarAddress";
@@ -250,7 +251,7 @@ export const milestoneDeadlineSchema = z
   );
 
 export const milestoneSchema = z.object({
-  description: z.string().max(MAX_MILESTONE_DESCRIPTION_LENGTH).optional(),
+  description: sanitizedTextSchema({ max: MAX_MILESTONE_DESCRIPTION_LENGTH }).optional(),
   amount: amountSchema,
   deadline: milestoneDeadlineSchema.optional(),
 });
@@ -264,7 +265,7 @@ export const milestoneSchema = z.object({
  * `update_milestones` result before activating DB changes.
  */
 export const editableMilestoneSchema = z.object({
-  description: z.string().max(MAX_MILESTONE_DESCRIPTION_LENGTH).optional(),
+  description: sanitizedTextSchema({ max: MAX_MILESTONE_DESCRIPTION_LENGTH }).optional(),
   amount: amountSchema,
   deadline: milestoneDeadlineSchema.optional(),
 });
@@ -304,8 +305,8 @@ export const jobTagsSchema = z
   .transform((tags) => [...new Set(tags)]);
 
 export const createJobSchema = z.object({
-  title: z.string().min(3).max(120),
-  description: z.string().min(10).max(MAX_JOB_DESCRIPTION_LENGTH),
+  title: sanitizedTextSchema({ min: 3, max: 120 }),
+  description: sanitizedTextSchema({ min: 10, max: MAX_JOB_DESCRIPTION_LENGTH }),
   milestones: z.array(milestoneSchema).min(1),
   expiresAt: z.string().datetime().optional(),
   /**
@@ -371,7 +372,7 @@ export const transactionHistoryQuerySchema = z.object({
 });
 
 export const createProposalSchema = z.object({
-  coverLetter: z.string().min(5).max(MAX_COVER_LETTER_LENGTH).optional(),
+  coverLetter: sanitizedTextSchema({ min: 5, max: MAX_COVER_LETTER_LENGTH }).optional(),
   proposedRate: amountSchema.optional(),
 });
 
@@ -393,11 +394,11 @@ export function createJobSchemaForAsset(decimals: number) {
 }
 
 export const deliverableUploadSchema = z.object({
-  fileName: z.string().min(1).max(255),
+  fileName: sanitizedTextSchema({ min: 1, max: 255 }),
   fileUrl: z.string().max(MAX_DELIVERABLE_DATA_URL_LENGTH),
   fileSize: z.number().int().positive().optional(),
   fileType: z.string().max(100).optional(),
-  description: z.string().max(MAX_DELIVERABLE_DESCRIPTION_LENGTH).optional(),
+  description: sanitizedTextSchema({ max: MAX_DELIVERABLE_DESCRIPTION_LENGTH }).optional(),
 });
 
 export const createDeliverableSchema = deliverableUploadSchema.transform((value, ctx) => {

@@ -105,6 +105,7 @@ function lastQuery(): unknown {
 }
 
 beforeEach(() => {
+  window.history.replaceState({}, "", "/");
   h.navigate.mockClear();
   h.fetchJobs.mockReset();
   h.fetchJobs.mockResolvedValue([]);
@@ -542,6 +543,157 @@ describe("Dashboard job list", () => {
 
     await waitFor(() => expect(h.fetchJobs).toHaveBeenCalled());
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+});
+
+describe("Dashboard asset, date range and sort controls (Issue #454)", () => {
+  it("sends asset, date range and field sorting params to the API", async () => {
+    h.fetchJobs.mockResolvedValue([job()]);
+    render(<Dashboard />);
+    await screen.findByText("Landing page redesign");
+
+    fireEvent.change(screen.getByLabelText("Filter by asset"), {
+      target: { value: "XLM" },
+    });
+    fireEvent.change(screen.getByLabelText("Created after"), {
+      target: { value: "2026-01-01" },
+    });
+    fireEvent.change(screen.getByLabelText("Created before"), {
+      target: { value: "2026-02-01" },
+    });
+    fireEvent.change(screen.getByLabelText("Sort field"), {
+      target: { value: "totalAmount" },
+    });
+    fireEvent.change(screen.getByLabelText("Sort direction"), {
+      target: { value: "asc" },
+    });
+
+    await waitFor(() =>
+      expect(lastQuery()).toEqual({
+        status: undefined,
+        asset: "XLM",
+        createdAfter: "2026-01-01",
+        createdBefore: "2026-02-01",
+        sortBy: "totalAmount",
+        sortOrder: "asc",
+        page: 1,
+        limit: 10,
+      }),
+    );
+    // The active filter region exposes each selection and lets keyboard users
+    // remove them individually or clear everything.
+    const region = screen.getByRole("region", { name: "Active filters" });
+    expect(region.textContent).toContain("Asset: XLM");
+    expect(region.textContent).toContain("Created after: 2026-01-01");
+    expect(region.textContent).toContain("Created before: 2026-02-01");
+    expect(region.textContent).toContain("Sort field: totalAmount");
+    expect(region.textContent).toContain("Sort direction: asc");
+  });
+
+  it("resets pagination to page 1 when asset or date filters change", async () => {
+    const firstPage = Array.from({ length: 10 }, (_, i) =>
+      job({ id: `job-${i}`, escrowId: i, title: `Job ${i}` }),
+    );
+    h.fetchJobs
+      .mockResolvedValueOnce(firstPage)
+      .mockResolvedValueOnce([job({ id: "job-10", escrowId: 10, title: "Job 10" })])
+      .mockResolvedValueOnce([job()]);
+    render(<Dashboard />);
+    await screen.findByText("Job 0");
+
+    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+    await screen.findByText("Job 10");
+    expect(lastQuery()).toEqual({ status: undefined, page: 2, limit: 10 });
+
+    fireEvent.change(screen.getByLabelText("Filter by asset"), {
+      target: { value: "USDC" },
+    });
+    await waitFor(() =>
+      expect(lastQuery()).toEqual({
+        status: undefined,
+        asset: "USDC",
+        page: 1,
+        limit: 10,
+      }),
+    );
+  });
+
+  it("clears all filters and restores defaults from the URL and controls", async () => {
+    window.history.replaceState(
+      {},
+      "",
+      "/?status=ACTIVE&asset=XLM&createdAfter=2026-01-01&sortBy=title&sortOrder=desc",
+    );
+    h.fetchJobs.mockResolvedValue([job()]);
+    render(<Dashboard />);
+    await screen.findByText("Landing page redesign");
+
+    expect(lastQuery()).toEqual({
+      status: "ACTIVE",
+      asset: "XLM",
+      createdAfter: "2026-01-01",
+      sortBy: "title",
+      sortOrder: "desc",
+      page: 1,
+      limit: 10,
+    });
+    expect((screen.getByLabelText("Filter by asset") as HTMLSelectElement).value).toBe("XLM");
+    expect((screen.getByLabelText("Created after") as HTMLInputElement).value).toBe("2026-01-01");
+    expect((screen.getByLabelText("Sort field") as HTMLSelectElement).value).toBe("title");
+    expect((screen.getByLabelText("Sort direction") as HTMLSelectElement).value).toBe("desc");
+
+    fireEvent.click(screen.getByRole("button", { name: "Clear all filters" }));
+
+    await waitFor(() =>
+      expect(lastQuery()).toEqual({ status: undefined, page: 1, limit: 10 }),
+    );
+    await waitFor(() => expect(window.location.search).toBe(""));
+    expect((screen.getByLabelText("Filter by asset") as HTMLSelectElement).value).toBe("");
+    expect(screen.queryByRole("region", { name: "Active filters" })).toBeNull();
+  });
+
+  it("syncs filter changes into the URL for returning from a job", async () => {
+    h.fetchJobs.mockResolvedValue([job()]);
+    render(<Dashboard />);
+    await screen.findByText("Landing page redesign");
+
+    fireEvent.change(screen.getByLabelText("Filter by asset"), {
+      target: { value: "USDC" },
+    });
+    fireEvent.change(screen.getByLabelText("Sort field"), {
+      target: { value: "createdAt" },
+    });
+    fireEvent.change(screen.getByLabelText("Sort direction"), {
+      target: { value: "desc" },
+    });
+
+    await waitFor(() => {
+      const params = new URLSearchParams(window.location.search);
+      expect(params.get("asset")).toBe("USDC");
+      expect(params.get("sortBy")).toBe("createdAt");
+      expect(params.get("sortOrder")).toBe("desc");
+    });
+    expect(screen.getByRole("link", { name: "Open job #7" }).getAttribute("href")).toBe("/jobs/7");
+  });
+
+  it("shows a filter-specific empty state and clears filters from it", async () => {
+    h.fetchJobs.mockResolvedValue([]);
+    render(<Dashboard />);
+    await screen.findByText("No jobs found.");
+
+    fireEvent.change(screen.getByLabelText("Filter by asset"), {
+      target: { value: "XLM" },
+    });
+    expect(
+      await screen.findByText(/No jobs match the selected filters/),
+    ).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+
+    await waitFor(() =>
+      expect(lastQuery()).toEqual({ status: undefined, page: 1, limit: 10 }),
+    );
+    expect(await screen.findByText(/No jobs have been posted yet/)).toBeTruthy();
   });
 });
 

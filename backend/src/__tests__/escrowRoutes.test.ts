@@ -741,6 +741,24 @@ describe("POST /api/escrow/build/milestones-batch (issue #266)", () => {
     expect(milestones[1].amount).toBe(300);
   });
 
+  it("sanitizes milestone descriptions in batch add and update operations", async () => {
+    h.job.findUnique.mockResolvedValue(baseJob);
+
+    const res = await post("/build/milestones-batch", {
+      escrowId: 10,
+      operations: [
+        { type: "add", amount: 300, description: "<script>x</script>Third\u0000" },
+        { type: "update", index: 0, description: "<b>Edited</b>\nline" },
+        { type: "remove", index: 1 },
+      ],
+    });
+
+    expect(res.status).toBe(200);
+    const milestones = res.body.milestones as Array<{ description?: string }>;
+    expect(milestones[0].description).toBe("Edited\nline");
+    expect(milestones[1].description).toBe("Third");
+  });
+
   it("rejects batch if removing all milestones leaves 0 milestones", async () => {
     h.job.findUnique.mockResolvedValue({
       ...baseJob,

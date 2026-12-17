@@ -65,6 +65,32 @@ describe("buildJobsQuery", () => {
     expect(buildJobsQuery({ tag: "" })).toBe("");
     expect(buildJobsQuery({ tag: "devops" })).toBe("?tag=devops");
   });
+
+  it("serializes asset, date range and field sort filters while trimming and omitting blanks", () => {
+    const qs = buildJobsQuery({
+      asset: " XLM ",
+      createdAfter: " 2026-01-01 ",
+      createdBefore: "2026-02-01",
+      sortBy: "totalAmount",
+      sortOrder: "asc",
+    });
+    const params = new URLSearchParams(qs);
+    expect(params.get("asset")).toBe("XLM");
+    expect(params.get("createdAfter")).toBe("2026-01-01");
+    expect(params.get("createdBefore")).toBe("2026-02-01");
+    expect(params.get("sortBy")).toBe("totalAmount");
+    expect(params.get("sortOrder")).toBe("asc");
+
+    expect(
+      buildJobsQuery({
+        asset: "  ",
+        createdAfter: "",
+        createdBefore: " ",
+        sortBy: "",
+        sortOrder: "",
+      }),
+    ).toBe("");
+  });
 });
 
 function jobRow(id: string, overrides: Partial<JobApi> = {}): JobApi {

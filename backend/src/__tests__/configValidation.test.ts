@@ -185,6 +185,22 @@ describe("configuration schema (issue #558)", () => {
     expect(errorPaths({ ...VALID_PROD_ENV, ENABLE_API_DOCS: "true" })).toContain("ENABLE_API_DOCS");
   });
 
+  it("validates the verifier allowlist separately from indexer admins", () => {
+    expect(errorPaths({ ...VALID_PROD_ENV, JOB_VERIFIER_ADDRESSES: "not-an-address" })).toContain(
+      "JOB_VERIFIER_ADDRESSES",
+    );
+    const valid = parseConfig({
+      ...VALID_PROD_ENV,
+      JOB_VERIFIER_ADDRESSES: "GBPLJHDI6RPLS4EEJJTM7EVEV3UNTXLFAACWA63QSTHGLWH5RO3LQ75B",
+    });
+    expect(valid.success).toBe(true);
+    if (valid.success) {
+      expect(valid.data.JOB_VERIFIER_ADDRESSES).toBe(
+        "GBPLJHDI6RPLS4EEJJTM7EVEV3UNTXLFAACWA63QSTHGLWH5RO3LQ75B",
+      );
+    }
+  });
+
   it("validates ports, URLs and boolean-ish SMTP configuration", () => {
     expect(errorPaths({ ...VALID_PROD_ENV, PORT: "70000" })).toContain("PORT");
     expect(errorPaths({ ...VALID_PROD_ENV, REDIS_URL: "http://redis.example.com" })).toContain("REDIS_URL");

@@ -2,7 +2,17 @@ import { describe, it, expect, vi, afterEach } from "vitest";
 import type { Server } from "node:http";
 import { Keypair, SorobanRpc } from "@stellar/stellar-sdk";
 import { isValidStellarAddress } from "../lib/stellarAddress";
-import { createDeliverableSchema, createJobSchema } from "../lib/schemas";
+import {
+  createDeliverableSchema,
+  createJobSchema,
+  createProposalSchema,
+  editableMilestoneSchema,
+  milestoneSchema,
+} from "../lib/schemas";
+import {
+  editableMilestoneSchema as escrowEditableMilestoneSchema,
+  milestonesBatchSchema,
+} from "../routes/escrow";
 import { jsonReplacer } from "../lib/json";
 import { MAX_JOB_TAGS, SKILL_TAG_SLUGS } from "../lib/tags";
 
@@ -267,6 +277,130 @@ describe("POST /api/jobs request validation", () => {
         createJobSchema.safeParse({ ...valid, milestones: [{ amount }] }).success,
       ).toBe(false);
     }
+  });
+});
+
+describe("free-text sanitization (issue #453)", () => {
+  const validJob = {
+    title: "Landing page redesign",
+    description: "What needs to be delivered by Friday",
+    milestones: [{ amount: 1.5, description: "Milestone 1" }],
+  };
+
+  it("sanitizes job title, description and milestone descriptions while preserving newlines", () => {
+    const parsed = createJobSchema.parse({
+      ...validJob,
+      title: "<b>Landing</b> page\u0000 redesign",
+      description:
+        "Build <script>alert(1)</script>the <i>page</i>&amp;\nSecond line\u0007 stays",
+      milestones: [
+        {
+          amount: 1,
+          description: "<img src=x onerror=alert(1)>Design\u0000 milestone\nwith detail",
+        },
+      ],
+    });
+
+    expect(parsed.title).toBe("Landing page redesign");
+    expect(parsed.description).toBe("Build the page\nSecond line stays");
+    expect(parsed.milestones[0].description).toBe("Design milestone\nwith detail");
+  });
+
+  it("rejects required text that becomes empty or too short after sanitization", () => {
+    expect(
+      createJobSchema.safeParse({
+        ...validJob,
+        title: "<script>alert(1)</script>",
+      }).success,
+    ).toBe(false);
+    expect(
+      createJobSchema.safeParse({
+        ...validJob,
+        description: "<b>short</b>",
+      }).success,
+    ).toBe(false);
+  });
+
+  it("preserves existing length limits after sanitization", () => {
+    const maxTitle = "a".repeat(120);
+    expect(createJobSchema.parse({ ...validJob, title: maxTitle }).title).toBe(maxTitle);
+    expect(
+      createJobSchema.safeParse({ ...validJob, title: "a".repeat(121) }).success,
+    ).toBe(false);
+    expect(
+      milestoneSchema.safeParse({ amount: 1, description: "a".repeat(1001) }).success,
+    ).toBe(false);
+    expect(
+      milestoneSchema.parse({ amount: 1, description: `<b>${"a".repeat(1000)}</b>` })
+        .description,
+    ).toBe("a".repeat(1000));
+  });
+
+  it("sanitizes milestone descriptions in both editable schemas and batch operations", () => {
+    expect(
+      editableMilestoneSchema.parse({
+        amount: 1,
+        description: "<script>x</script>Main <b>work</b>\u0001",
+      }).description,
+    ).toBe("Main work");
+    expect(
+      escrowEditableMilestoneSchema.parse({
+        amount: 1,
+        description: "<script>x</script>Main <b>work</b>\u0001",
+      }).description,
+    ).toBe("Main work");
+    expect(
+      milestonesBatchSchema.parse({
+        escrowId: 1,
+        operations: [
+          { type: "add", amount: 1, description: "<b>New</b> milestone\u0000" },
+          { type: "update", index: 0, description: "<i>Edited</i>\nline" },
+        ],
+      }).operations,
+    ).toEqual([
+      { type: "add", amount: 1, description: "New milestone" },
+      { type: "update", index: 0, description: "Edited\nline" },
+    ]);
+  });
+
+  it("sanitizes proposal cover letters and rejects non-numeric proposed rates", () => {
+    const parsed = createProposalSchema.parse({
+      coverLetter: "<script>alert(1)</script>I can build <b>this</b>!\nThanks",
+      proposedRate: "125.50",
+    });
+    expect(parsed.coverLetter).toBe("I can build this!\nThanks");
+    expect(parsed.proposedRate).toBe("125.50");
+    expect(
+      createProposalSchema.parse({
+        coverLetter: "Keep &lt;script&gt; entities inert",
+      }).coverLetter,
+    ).toBe("Keep script entities inert");
+
+    for (const proposedRate of [
+      "<script>1</script>",
+      "1<script>",
+      "1; DROP TABLE",
+      "1e3",
+      "１",
+    ]) {
+      expect(
+        createProposalSchema.safeParse({ coverLetter: "Valid letter", proposedRate }).success,
+      ).toBe(false);
+    }
+  });
+
+  it("sanitizes deliverable file name and description metadata", () => {
+    const valid = {
+      fileName: "work.zip",
+      fileUrl: "data:application/zip;base64,UEsFBgAAAAAAAAAAAAAAAAAAAAAAAA==",
+    };
+    const parsed = createDeliverableSchema.parse({
+      ...valid,
+      fileName: "<b>work</b>.zip",
+      description: "<script>alert(1)</script>Done\u0000\nThanks",
+    });
+    expect(parsed.fileName).toBe("work.zip");
+    expect(parsed.description).toBe("Done\nThanks");
   });
 });
 

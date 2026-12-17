@@ -203,6 +203,8 @@ const job = registry.register(
     expiresAt: z.string().datetime().nullable(),
     isVerified: z.boolean().default(false),
     verificationSource: z.string().nullable().optional(),
+    verifiedBy: z.string().nullable().optional(),
+    verifiedAt: z.string().datetime().nullable().optional(),
     milestones: z.array(milestone).optional(),
     client: publicUser.optional(),
     freelancer: publicUser.nullable().optional(),
@@ -891,11 +893,26 @@ registry.registerPath({
   },
 });
 
+const jobVerificationAudit = registry.register(
+  "JobVerificationAudit",
+  z.object({
+    id: z.string(),
+    jobId: z.string(),
+    actorAddress: z.string(),
+    previousIsVerified: z.boolean(),
+    previousVerificationSource: z.string().nullable(),
+    newIsVerified: z.boolean(),
+    newVerificationSource: z.string().nullable(),
+    reason: z.string().nullable(),
+    createdAt: z.string().datetime(),
+  }),
+);
+
 registry.registerPath({
   method: "patch",
   path: "/api/jobs/{id}/verify",
   tags: ["Jobs"],
-  summary: "Update grant / project verification status (admin only)",
+  summary: "Update grant / project verification status (verifier only)",
   security: auth,
   request: {
     params: z.object({ id: z.string() }),
@@ -907,6 +924,33 @@ registry.registerPath({
     401: errors[401],
     403: errors[403],
     404: errors[404],
+    503: { description: "Verification is unavailable because no verifier allowlist is configured" },
+  },
+});
+
+registry.registerPath({
+  method: "get",
+  path: "/api/jobs/{id}/verification-audit",
+  tags: ["Jobs"],
+  summary: "Read a job's verification provenance and audit trail (verifier only)",
+  security: auth,
+  request: { params: z.object({ id: z.string() }) },
+  responses: {
+    200: json(
+      z.object({
+        id: z.string(),
+        isVerified: z.boolean(),
+        verificationSource: z.string().nullable(),
+        verifiedBy: z.string().nullable(),
+        verifiedAt: z.string().datetime().nullable(),
+        audits: z.array(jobVerificationAudit),
+      }),
+      "Verification provenance and audit rows",
+    ),
+    401: errors[401],
+    403: errors[403],
+    404: errors[404],
+    503: { description: "Verification is unavailable because no verifier allowlist is configured" },
   },
 });
 

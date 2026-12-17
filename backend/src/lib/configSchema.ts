@@ -84,6 +84,7 @@ const baseSchema = z.object({
   ARBITRATOR_ADDRESSES: z.string().default(""),
   ARBITRATOR_PANEL_CACHE_TTL_MS: z.coerce.number().int().nonnegative().default(30_000),
   INDEXER_ADMIN_ADDRESSES: z.string().default(""),
+  JOB_VERIFIER_ADDRESSES: z.string().default(""),
   CORS_ORIGIN: z.string().default(""),
   TRUST_PROXY: z.coerce.number().int().min(0).default(0),
   ALERT_WEBHOOK_URL: z.string().default(""),
@@ -272,6 +273,7 @@ const baseSchema = z.object({
   for (const [field, raw] of [
     ["ARBITRATOR_ADDRESSES", env.ARBITRATOR_ADDRESSES],
     ["INDEXER_ADMIN_ADDRESSES", env.INDEXER_ADMIN_ADDRESSES],
+    ["JOB_VERIFIER_ADDRESSES", env.JOB_VERIFIER_ADDRESSES],
   ] as const) {
     for (const address of parseList(raw)) {
       if (!StrKey.isValidEd25519PublicKey(address)) {
