@@ -2689,3 +2689,698 @@ fn profile_escrow_milestones_20() {
         "20 milestone release Memory exceeded protocol limit"
     );
 }
+
+// ---------------------------------------------------------------------------
+// lifecycle conservation property tests
+// ---------------------------------------------------------------------------
+
+mod lifecycle_properties {
+    use super::*;
+    use crate::EscrowData;
+    use proptest::prelude::*;
+    use std::vec;
+
+    fn prop_milestones(env: &Env, amounts: &[i128], deadlines: &[u64]) -> Vec<Milestone> {
+        let mut v = Vec::new(env);
+        for (amount, deadline) in amounts.iter().zip(deadlines.iter()) {
+            v.push_back(Milestone {
+                amount: *amount,
+                released: false,
+                released_amount: 0,
+                deadline: *deadline,
+            });
+        }
+        v
+    }
+
+    fn remaining_of(data: &EscrowData) -> i128 {
+        let mut remaining = 0i128;
+        for m in data.milestones.iter() {
+            remaining += m.amount - m.released_amount;
+        }
+        remaining
+    }
+
+    fn is_terminal(status: &EscrowStatus) -> bool {
+        matches!(status, EscrowStatus::Completed | EscrowStatus::Refunded)
+    }
+
+    fn legal_transition(from: &EscrowStatus, to: &EscrowStatus) -> bool {
+        matches!(
+            (from, to),
+            (EscrowStatus::Active, EscrowStatus::Active)
+                | (EscrowStatus::Active, EscrowStatus::Completed)
+                | (EscrowStatus::Active, EscrowStatus::Disputed)
+                | (EscrowStatus::Active, EscrowStatus::Refunded)
+                | (EscrowStatus::Disputed, EscrowStatus::Disputed)
+                | (EscrowStatus::Disputed, EscrowStatus::Completed)
+                | (EscrowStatus::Disputed, EscrowStatus::Refunded)
+                | (EscrowStatus::Completed, EscrowStatus::Completed)
+                | (EscrowStatus::Refunded, EscrowStatus::Refunded)
+        )
+    }
+
+    /// Run one contract attempt, snapshotting state and balances before and after.
+    ///
+    /// Successes assert a legal status transition and all invariants. Failures
+    /// assert the call had no observable state or balance effect. `expect_err`
+    /// marks deliberately invalid operations, which must always fail.
+    macro_rules! attempt {
+        ($h:expr, $expect_err:expr, $call:expr) => {{
+            let before = $h.snapshot();
+            let before_status = before.0.status.clone();
+            let res = $call;
+            match res {
+                Ok(Ok(_)) => {
+                    assert!(
+                        !$expect_err,
+                        "operation was expected to fail: {}",
+                        stringify!($call)
+                    );
+                    let after = $h.snapshot();
+                    assert!(
+                        legal_transition(&before_status, &after.0.status),
+                        "illegal status transition {:?} -> {:?}",
+                        before_status,
+                        after.0.status
+                    );
+                    $h.assert_invariants();
+                    true
+                }
+                Err(_) => {
+                    let after = $h.snapshot();
+                    assert_eq!(
+                        after,
+                        before,
+                        "failed operation changed state: {}",
+                        stringify!($call)
+                    );
+                    $h.assert_invariants();
+                    false
+                }
+                Ok(Err(_)) => panic!("unexpected conversion error: {}", stringify!($call)),
+            }
+        }};
+    }
+
+    struct PropHarness {
+        env: Env,
+        escrow: Address,
+        client: Address,
+        freelancer: Address,
+        stranger: Address,
+        token: Address,
+        id: u64,
+        funded: i128,
+        initial_client: i128,
+    }
+
+    impl PropHarness {
+        fn new(amounts: &[i128], deadlines: &[u64]) -> Self {
+            let env = Env::default();
+            env.mock_all_auths();
+            env.ledger().set_timestamp(1_000);
+
+            let client = Address::generate(&env);
+            let freelancer = Address::generate(&env);
+            let stranger = Address::generate(&env);
+            let admin = Address::generate(&env);
+            let token = deploy_token(&env, &Address::generate(&env));
+            let funded: i128 = amounts.iter().sum();
+            // Leave a buffer so the client's balance can still be distinguished
+            // from refunds and funding outflows.
+            let initial_client = funded + 100_000;
+            StellarAssetClient::new(&env, &token).mint(&client, &initial_client);
+
+            let escrow = env.register(EscrowContract, ());
+            let c = EscrowContractClient::new(&env, &escrow);
+            c.init(&admin, &Address::generate(&env));
+            let id = c.create(
+                &client,
+                &freelancer,
+                &token,
+                &prop_milestones(&env, amounts, deadlines),
+                &10_000,
+            );
+            c.fund(&id);
+
+            Self {
+                env,
+                escrow,
+                client,
+                freelancer,
+                stranger,
+                token,
+                id,
+                funded,
+                initial_client,
+            }
+        }
+
+        fn c(&self) -> EscrowContractClient<'_> {
+            EscrowContractClient::new(&self.env, &self.escrow)
+        }
+
+        fn balance(&self, addr: &Address) -> i128 {
+            TokenClient::new(&self.env, &self.token).balance(addr)
+        }
+
+        fn snapshot(&self) -> (EscrowData, i128, i128, i128) {
+            (
+                self.c().get(&self.id),
+                self.balance(&self.client),
+                self.balance(&self.freelancer),
+                self.balance(&self.escrow),
+            )
+        }
+
+        /// Accounting invariants asserted after every operation:
+        /// - token conservation across client, freelancer and escrow;
+        /// - client refunds + freelancer payouts + escrow balance == funded;
+        /// - escrow balance == sum of unreleased milestone amounts;
+        /// - milestone flags/amounts are consistent and terminal states drained.
+        fn assert_invariants(&self) {
+            let data = self.c().get(&self.id);
+            assert_eq!(data.total_amount, self.funded);
+            let client_balance = self.balance(&self.client);
+            let freelancer_balance = self.balance(&self.freelancer);
+            let escrow_balance = self.balance(&self.escrow);
+
+            assert_eq!(
+                client_balance + freelancer_balance + escrow_balance,
+                self.initial_client,
+                "token balances must be conserved"
+            );
+
+            let client_refund = client_balance - (self.initial_client - self.funded);
+            assert!(client_refund >= 0, "client refund cannot be negative");
+            assert!(freelancer_balance >= 0);
+            assert_eq!(
+                freelancer_balance + client_refund + escrow_balance,
+                self.funded,
+                "payouts + refunds + remaining must equal funded amount"
+            );
+
+            let mut unreleased = 0i128;
+            let mut all_settled = true;
+            for m in data.milestones.iter() {
+                assert!(m.amount > 0);
+                assert!(m.released_amount >= 0);
+                assert!(m.released_amount <= m.amount);
+                assert_eq!(
+                    m.released,
+                    m.released_amount == m.amount,
+                    "milestone released flag must match settled amount"
+                );
+                unreleased += m.amount - m.released_amount;
+                if !m.released {
+                    all_settled = false;
+                }
+            }
+            assert_eq!(
+                escrow_balance, unreleased,
+                "escrow balance must equal unreleased milestone liabilities"
+            );
+
+            match data.status {
+                EscrowStatus::Active | EscrowStatus::Disputed => {
+                    assert!(!is_terminal(&data.status));
+                }
+                EscrowStatus::Completed | EscrowStatus::Refunded => {
+                    assert!(all_settled, "terminal escrow must settle every milestone");
+                    assert_eq!(escrow_balance, 0, "terminal escrow must hold no funds");
+                }
+                other => panic!("unexpected post-fund status: {other:?}"),
+            }
+        }
+
+        fn assert_terminal_irreversible(&self) {
+            assert!(is_terminal(&self.c().get(&self.id).status));
+            // Every settlement/mutation attempt after a terminal state must
+            // fail and leave the state and token balances untouched.
+            assert!(!attempt!(
+                self,
+                true,
+                self.c().try_release_milestone(&self.id, &0)
+            ));
+            assert!(!attempt!(
+                self,
+                true,
+                self.c().try_release_partial(&self.id, &0, &1)
+            ));
+            assert!(!attempt!(
+                self,
+                true,
+                self.c().try_reclaim_milestone(&self.id, &0)
+            ));
+            assert!(!attempt!(
+                self,
+                true,
+                self.c().try_reclaim_expired(&self.id)
+            ));
+            assert!(!attempt!(
+                self,
+                true,
+                self.c().try_open_dispute(&self.id, &self.client)
+            ));
+            assert!(!attempt!(
+                self,
+                true,
+                self.c().try_reclaim_after_dispute_timeout(&self.id)
+            ));
+            assert!(!attempt!(
+                self,
+                true,
+                self.c().try_resolve(&self.id, &0, &0)
+            ));
+            assert!(!attempt!(self, true, self.c().try_fund(&self.id)));
+        }
+    }
+
+    #[derive(Clone, Debug)]
+    enum Op {
+        ReleaseMilestone(u32),
+        ReleasePartial { index: u32, bps: u16 },
+        ReclaimMilestone(u32),
+        ExpireMilestones,
+        ExpireEscrow,
+        OpenDispute { by_freelancer: bool },
+        ResolveSplit { client_bps: u16 },
+        ReclaimAfterDisputeTimeout,
+        ReclaimExpired,
+        InvalidFundAgain,
+        InvalidReleaseIndex,
+        InvalidPartialZero,
+        InvalidPartialTooLarge,
+        InvalidResolveWrongShares,
+        InvalidOpenDisputeByStranger,
+        InvalidTimeoutReclaimEarly,
+    }
+
+    fn op_strategy() -> impl Strategy<Value = Op> {
+        prop_oneof![
+            3 => (0u32..8).prop_map(Op::ReleaseMilestone),
+            3 => (0u32..8, 1u16..=10_000)
+                .prop_map(|(index, bps)| Op::ReleasePartial { index, bps }),
+            2 => (0u32..8).prop_map(Op::ReclaimMilestone),
+            1 => Just(Op::ExpireMilestones),
+            1 => Just(Op::ExpireEscrow),
+            2 => any::<bool>().prop_map(|by_freelancer| Op::OpenDispute { by_freelancer }),
+            2 => (0u16..=10_000).prop_map(|client_bps| Op::ResolveSplit { client_bps }),
+            2 => Just(Op::ReclaimAfterDisputeTimeout),
+            1 => Just(Op::ReclaimExpired),
+            1 => Just(Op::InvalidFundAgain),
+            1 => Just(Op::InvalidReleaseIndex),
+            1 => Just(Op::InvalidPartialZero),
+            1 => Just(Op::InvalidPartialTooLarge),
+            1 => Just(Op::InvalidResolveWrongShares),
+            1 => Just(Op::InvalidOpenDisputeByStranger),
+            1 => Just(Op::InvalidTimeoutReclaimEarly),
+        ]
+    }
+
+    fn milestones_strategy() -> impl Strategy<Value = (std::vec::Vec<i128>, std::vec::Vec<u64>)> {
+        (1usize..=4).prop_flat_map(|n| {
+            (
+                prop::collection::vec(1i128..=1_000, n..=n),
+                prop::collection::vec(any::<bool>(), n..=n),
+            )
+                .prop_map(|(amounts, deadline_flags)| {
+                    let deadlines = deadline_flags
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, flag)| if i == 0 || flag { 2_000u64 } else { 0u64 })
+                        .collect();
+                    (amounts, deadlines)
+                })
+        })
+    }
+
+    fn apply_op(h: &PropHarness, op: &Op) {
+        match op {
+            Op::ReleaseMilestone(index) => {
+                let len = h.c().get(&h.id).milestones.len();
+                let i = index % len;
+                attempt!(h, false, h.c().try_release_milestone(&h.id, &i));
+            }
+            Op::ReleasePartial { index, bps } => {
+                let data = h.c().get(&h.id);
+                let len = data.milestones.len();
+                let i = index % len;
+                let m = data.milestones.get(i).unwrap();
+                let remaining = m.amount - m.released_amount;
+                let max_amount = if remaining > 0 { remaining } else { 1 };
+                let amount = ((max_amount * (*bps as i128)) / 10_000)
+                    .max(1)
+                    .min(max_amount);
+                attempt!(h, false, h.c().try_release_partial(&h.id, &i, &amount));
+            }
+            Op::ReclaimMilestone(index) => {
+                let len = h.c().get(&h.id).milestones.len();
+                let i = index % len;
+                attempt!(h, false, h.c().try_reclaim_milestone(&h.id, &i));
+            }
+            Op::ExpireMilestones => {
+                let now = h.env.ledger().timestamp();
+                h.env.ledger().set_timestamp(now.max(2_001));
+                h.assert_invariants();
+            }
+            Op::ExpireEscrow => {
+                let now = h.env.ledger().timestamp();
+                h.env.ledger().set_timestamp(now.max(10_001));
+                h.assert_invariants();
+            }
+            Op::OpenDispute { by_freelancer } => {
+                let initiator = if *by_freelancer {
+                    h.freelancer.clone()
+                } else {
+                    h.client.clone()
+                };
+                attempt!(h, false, h.c().try_open_dispute(&h.id, &initiator));
+            }
+            Op::ResolveSplit { client_bps } => {
+                let data = h.c().get(&h.id);
+                let remaining = remaining_of(&data);
+                let client_share = (remaining * (*client_bps as i128)) / 10_000;
+                let freelancer_share = remaining - client_share;
+                attempt!(
+                    h,
+                    false,
+                    h.c().try_resolve(&h.id, &client_share, &freelancer_share)
+                );
+            }
+            Op::ReclaimAfterDisputeTimeout => {
+                let data = h.c().get(&h.id);
+                if data.status == EscrowStatus::Disputed {
+                    let deadline = h.c().dispute_deadline(&h.id);
+                    let now = h.env.ledger().timestamp();
+                    h.env.ledger().set_timestamp(now.max(deadline + 1));
+                }
+                attempt!(h, false, h.c().try_reclaim_after_dispute_timeout(&h.id));
+            }
+            Op::ReclaimExpired => {
+                let data = h.c().get(&h.id);
+                if data.status == EscrowStatus::Active {
+                    let now = h.env.ledger().timestamp();
+                    h.env.ledger().set_timestamp(now.max(data.expiry + 1));
+                }
+                attempt!(h, false, h.c().try_reclaim_expired(&h.id));
+            }
+            Op::InvalidFundAgain => {
+                attempt!(h, true, h.c().try_fund(&h.id));
+            }
+            Op::InvalidReleaseIndex => {
+                let len = h.c().get(&h.id).milestones.len();
+                attempt!(h, true, h.c().try_release_milestone(&h.id, &len));
+            }
+            Op::InvalidPartialZero => {
+                attempt!(h, true, h.c().try_release_partial(&h.id, &0, &0));
+            }
+            Op::InvalidPartialTooLarge => {
+                let data = h.c().get(&h.id);
+                let m = data.milestones.get(0).unwrap();
+                let too_much = m.amount - m.released_amount + 1;
+                attempt!(h, true, h.c().try_release_partial(&h.id, &0, &too_much));
+            }
+            Op::InvalidResolveWrongShares => {
+                let data = h.c().get(&h.id);
+                let remaining = remaining_of(&data);
+                attempt!(h, true, h.c().try_resolve(&h.id, &(remaining + 1), &0));
+            }
+            Op::InvalidOpenDisputeByStranger => {
+                attempt!(h, true, h.c().try_open_dispute(&h.id, &h.stranger));
+            }
+            Op::InvalidTimeoutReclaimEarly => {
+                let data = h.c().get(&h.id);
+                if data.status == EscrowStatus::Disputed {
+                    let deadline = h.c().dispute_deadline(&h.id);
+                    if h.env.ledger().timestamp() > deadline {
+                        h.env.ledger().set_timestamp(deadline);
+                    }
+                }
+                attempt!(h, true, h.c().try_reclaim_after_dispute_timeout(&h.id));
+            }
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        #[test]
+        fn random_operation_sequences_preserve_conservation_and_terminal_irreversibility(
+            (amounts, deadlines) in milestones_strategy(),
+            ops in prop::collection::vec(op_strategy(), 1..=14),
+        ) {
+            let h = PropHarness::new(&amounts, &deadlines);
+            h.assert_invariants();
+            for op in ops.iter() {
+                apply_op(&h, op);
+                h.assert_invariants();
+                if is_terminal(&h.c().get(&h.id).status) {
+                    h.assert_terminal_irreversible();
+                }
+            }
+        }
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum LifecycleMode {
+        CompleteByRelease,
+        RefundByExpiry,
+        RefundByMilestoneReclaim,
+        RefundByDisputeTimeout,
+        CompleteByDisputeResolve,
+    }
+
+    fn mode_strategy() -> impl Strategy<Value = LifecycleMode> {
+        prop_oneof![
+            Just(LifecycleMode::CompleteByRelease),
+            Just(LifecycleMode::RefundByExpiry),
+            Just(LifecycleMode::RefundByMilestoneReclaim),
+            Just(LifecycleMode::RefundByDisputeTimeout),
+            Just(LifecycleMode::CompleteByDisputeResolve),
+        ]
+    }
+
+    fn scenario_strategy() -> impl Strategy<
+        Value = (
+            std::vec::Vec<i128>,
+            std::vec::Vec<u8>,
+            std::vec::Vec<u16>,
+            u16,
+            LifecycleMode,
+        ),
+    > {
+        (1usize..=4).prop_flat_map(|n| {
+            (
+                prop::collection::vec(1i128..=1_000, n..=n),
+                prop::collection::vec(0u8..=2, n..=n),
+                prop::collection::vec(1u16..=9_999, n..=n),
+                0u16..=10_000,
+                mode_strategy(),
+            )
+        })
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        #[test]
+        fn random_lifecycle_settlement_paths_conserve_funds(
+            (amounts, patterns, bps, split_bps, mode) in scenario_strategy(),
+        ) {
+            // Every milestone gets a real deadline so the per-milestone reclaim
+            // path is always available when selected.
+            let deadlines = std::vec![2_000u64; amounts.len()];
+            let h = PropHarness::new(&amounts, &deadlines);
+            h.assert_invariants();
+
+            let n = amounts.len();
+            // Random pre-settlement releases. The last milestone is always left
+            // untouched so every mode starts from Active with funds remaining.
+            for i in 0..n {
+                let idx = i as u32;
+                let pattern = if i + 1 == n { 0 } else { patterns[i] };
+                match pattern {
+                    1 => {
+                        let data = h.c().get(&h.id);
+                        let m = data.milestones.get(idx).unwrap();
+                        let partial = (((m.amount * bps[i] as i128) / 10_000).max(1))
+                            .min(m.amount);
+                        proptest::prop_assert!(attempt!(
+                            h,
+                            false,
+                            h.c().try_release_partial(&h.id, &idx, &partial)
+                        ));
+                    }
+                    2 => {
+                        proptest::prop_assert!(attempt!(
+                            h,
+                            false,
+                            h.c().try_release_milestone(&h.id, &idx)
+                        ));
+                    }
+                    _ => {}
+                }
+                h.assert_invariants();
+            }
+
+            match mode {
+                LifecycleMode::CompleteByRelease => {
+                    for idx in 0..n as u32 {
+                        let data = h.c().get(&h.id);
+                        let m = data.milestones.get(idx).unwrap();
+                        if m.released {
+                            continue;
+                        }
+                        let remaining = m.amount - m.released_amount;
+                        if remaining > 1 {
+                            let partial = (remaining / 2).max(1);
+                            proptest::prop_assert!(attempt!(
+                                h,
+                                false,
+                                h.c().try_release_partial(&h.id, &idx, &partial)
+                            ));
+                        }
+                        proptest::prop_assert!(attempt!(
+                            h,
+                            false,
+                            h.c().try_release_milestone(&h.id, &idx)
+                        ));
+                    }
+                    proptest::prop_assert_eq!(
+                        h.c().get(&h.id).status,
+                        EscrowStatus::Completed
+                    );
+                }
+                LifecycleMode::RefundByExpiry => {
+                    let expiry = h.c().get(&h.id).expiry;
+                    h.env.ledger().set_timestamp(expiry + 1);
+                    proptest::prop_assert!(attempt!(
+                        h,
+                        false,
+                        h.c().try_reclaim_expired(&h.id)
+                    ));
+                    proptest::prop_assert_eq!(
+                        h.c().get(&h.id).status,
+                        EscrowStatus::Refunded
+                    );
+                }
+                LifecycleMode::RefundByMilestoneReclaim => {
+                    h.env.ledger().set_timestamp(2_001);
+                    let data = h.c().get(&h.id);
+                    for idx in 0..n as u32 {
+                        if !data.milestones.get(idx).unwrap().released {
+                            proptest::prop_assert!(attempt!(
+                                h,
+                                false,
+                                h.c().try_reclaim_milestone(&h.id, &idx)
+                            ));
+                        }
+                    }
+                    proptest::prop_assert_eq!(
+                        h.c().get(&h.id).status,
+                        EscrowStatus::Refunded
+                    );
+                }
+                LifecycleMode::RefundByDisputeTimeout
+                | LifecycleMode::CompleteByDisputeResolve => {
+                    let initiator = if split_bps % 2 == 0 {
+                        h.client.clone()
+                    } else {
+                        h.freelancer.clone()
+                    };
+                    proptest::prop_assert!(attempt!(
+                        h,
+                        false,
+                        h.c().try_open_dispute(&h.id, &initiator)
+                    ));
+                    proptest::prop_assert_eq!(
+                        h.c().get(&h.id).status,
+                        EscrowStatus::Disputed
+                    );
+
+                    // While funds are frozen, every non-dispute mutation must
+                    // fail and roll back cleanly.
+                    proptest::prop_assert!(!attempt!(
+                        h,
+                        true,
+                        h.c().try_release_milestone(&h.id, &0)
+                    ));
+                    proptest::prop_assert!(!attempt!(
+                        h,
+                        true,
+                        h.c().try_release_partial(&h.id, &0, &1)
+                    ));
+                    proptest::prop_assert!(!attempt!(
+                        h,
+                        true,
+                        h.c().try_reclaim_milestone(&h.id, &0)
+                    ));
+                    proptest::prop_assert!(!attempt!(
+                        h,
+                        true,
+                        h.c().try_reclaim_expired(&h.id)
+                    ));
+                    proptest::prop_assert!(!attempt!(
+                        h,
+                        true,
+                        h.c().try_reclaim_after_dispute_timeout(&h.id)
+                    ));
+                    proptest::prop_assert!(!attempt!(
+                        h,
+                        true,
+                        h.c().try_open_dispute(&h.id, &h.client)
+                    ));
+                    let data = h.c().get(&h.id);
+                    let remaining = remaining_of(&data);
+                    proptest::prop_assert!(!attempt!(
+                        h,
+                        true,
+                        h.c().try_resolve(&h.id, &(remaining + 1), &0)
+                    ));
+
+                    match mode {
+                        LifecycleMode::RefundByDisputeTimeout => {
+                            let deadline = h.c().dispute_deadline(&h.id);
+                            h.env.ledger().set_timestamp(deadline + 1);
+                            proptest::prop_assert!(attempt!(
+                                h,
+                                false,
+                                h.c().try_reclaim_after_dispute_timeout(&h.id)
+                            ));
+                            proptest::prop_assert_eq!(
+                                h.c().get(&h.id).status,
+                                EscrowStatus::Refunded
+                            );
+                        }
+                        LifecycleMode::CompleteByDisputeResolve => {
+                            let data = h.c().get(&h.id);
+                            let remaining = remaining_of(&data);
+                            let client_share =
+                                (remaining * split_bps as i128) / 10_000;
+                            let freelancer_share = remaining - client_share;
+                            proptest::prop_assert!(attempt!(
+                                h,
+                                false,
+                                h.c().try_resolve(
+                                    &h.id,
+                                    &client_share,
+                                    &freelancer_share
+                                )
+                            ));
+                            proptest::prop_assert_eq!(
+                                h.c().get(&h.id).status,
+                                EscrowStatus::Completed
+                            );
+                        }
+                        _ => unreachable!(),
+                    }
+                }
+            }
+
+            h.assert_invariants();
+            h.assert_terminal_irreversible();
+        }
+    }
+}

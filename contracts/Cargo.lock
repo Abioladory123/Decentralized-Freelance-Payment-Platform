@@ -734,6 +734,7 @@ name = "escrow"
 version = "0.1.0"
 dependencies = [
  "interface",
+ "proptest",
  "soroban-sdk",
 ]
 
