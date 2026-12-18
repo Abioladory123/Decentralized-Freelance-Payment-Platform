@@ -185,6 +185,7 @@ Details of the dispute panel and timelock are in
 | reputation | `init(admin, escrow_contract)` | one-time |
 | reputation | `set_escrow_contract(escrow_contract)` | admin-only; rotates the trusted escrow contract |
 | reputation | `set_code(new_wasm_hash)` | admin-only; upgrades the bytecode in place |
+| reputation | `pause()` / `unpause()` / `is_paused()` | admin-only; pausing blocks `submit` with `Paused`, reads keep working |
 | reputation | `submit(rater, ratee, escrow_id, score)` | verified against escrow; 1–5 |
 | reputation | `get_aggregate(address)` / `get_rating(rater, escrow_id)` | views; aggregate is amount-weighted (see `docs/REPUTATION.md`) |
 

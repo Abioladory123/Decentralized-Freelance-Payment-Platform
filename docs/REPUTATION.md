@@ -212,3 +212,10 @@ Archival and recovery assumptions for indexers:
   rating so the anti-double-count marker is present.
 - Tests in `contracts/reputation/src/test.rs` advance the ledger sequence for
   every key and simulate missing entries to cover archival behavior.
+
+## Pausing
+
+The admin can pause the contract with `pause()` and resume it with `unpause()`.
+While paused, `submit` fails with `Paused` and changes nothing; every view still
+works. Escrow and dispute have their own pause flags, so payments are not
+affected.

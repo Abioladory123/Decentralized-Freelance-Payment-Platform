@@ -107,10 +107,9 @@ Silent methods (no event emitted):
 `contracts/reputation` defines `Rating`, `Aggregate`, and `ReputationError` but no
 status enum. `submit(rater, ratee, escrow_id, score)` records one rating per
 `(rater, escrow_id)` for a `Completed` escrow and updates the ratee's weighted
-aggregate. Silent methods: `init(admin, escrow_contract)` and
-`set_escrow_contract(escrow_contract)` (admin-only; no event). Reputation has no
-pause, no timelock and no other configuration events. `set_code` upgrades it and
-emits `CodeUpdated`.
+aggregate. `init(admin, escrow_contract)` is silent. `set_escrow_contract` is
+timelocked and emits the `EscrowContract*` events, `pause()` / `unpause()` emit
+`Paused` / `Unpaused`, and `set_code` emits `CodeUpdated`.
 
 ## Escrow — `contracts/escrow`
 
@@ -217,6 +216,8 @@ Data fields are listed in declaration order (map keys are field-name symbols).
 | `EscrowContractProposed` | `escrow_contract_proposed` | `admin: Address` | `new_contract: Address`, `effective_at: u64` | `set_escrow_contract`: admin proposes a new trusted escrow contract, starting the rotation timelock. |
 | `EscrowContractUpdated` | `escrow_contract_updated` | `admin: Address` | `old_contract: Address`, `new_contract: Address` | `apply_escrow_contract`: admin activates the proposed escrow contract after the timelock expires. |
 | `EscrowContractCancelled` | `escrow_contract_cancelled` | `admin: Address` | `cancelled_contract: Address` | `cancel_escrow_contract_change`: admin cancels a queued escrow contract rotation. |
+| `Paused` | `paused` | `admin: Address` | none | `pause`: admin stops new ratings; `submit` fails with `Paused` and reads keep working. |
+| `Unpaused` | `unpaused` | `admin: Address` | none | `unpause`: admin resumes ratings. |
 | `Rated` | `rated` | `escrow_id: u64` | `rater: Address`, `ratee: Address`, `score: u32`, `count: u64`, `total_score: u64` | `submit` — client or freelancer rates the counterparty on a `Completed` escrow; records one-time `(escrow_id, rater)` rating and updates the ratee's weighted aggregate. |
 | `CodeUpdated` | `code_updated` | `admin: Address` | `new_wasm_hash: BytesN<32>` | `set_code`: admin upgrades the reputation contract WASM bytecode in place. |
 

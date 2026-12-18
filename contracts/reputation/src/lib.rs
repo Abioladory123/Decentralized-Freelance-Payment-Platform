@@ -101,6 +101,7 @@ pub enum DataKey {
     Admin,
     EscrowContract,
     PendingEscrowContract,
+    Paused,
 }
 
 /// A proposed escrow contract and when it may be applied.
@@ -158,6 +159,22 @@ pub struct Rated {
     pub total_score: u64,
 }
 
+/// Admin paused new ratings.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Paused {
+    #[topic]
+    pub admin: Address,
+}
+
+/// Admin resumed ratings.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Unpaused {
+    #[topic]
+    pub admin: Address,
+}
+
 /// Admin upgraded the contract bytecode in place (see `docs/EVENTS.md`).
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -198,6 +215,8 @@ pub enum ReputationError {
     /// The escrow amount normalizes to a zero weight (a zero amount, or dust
     /// below 10^-7 of a token), so the rating could never count (#475).
     ZeroWeight = 15,
+    /// The contract is paused, so ratings cannot be submitted.
+    Paused = 16,
 }
 
 // ---------------------------------------------------------------------------
@@ -319,6 +338,34 @@ impl ReputationContract {
         Ok(())
     }
 
+    /// Stop new ratings. Admin only. Reads keep working while paused.
+    pub fn pause(env: Env) -> Result<(), ReputationError> {
+        let admin = Self::require_admin(&env)?;
+        env.storage().instance().set(&DataKey::Paused, &true);
+        Self::extend_instance(&env);
+
+        Paused { admin }.publish(&env);
+        Ok(())
+    }
+
+    /// Resume ratings. Admin only.
+    pub fn unpause(env: Env) -> Result<(), ReputationError> {
+        let admin = Self::require_admin(&env)?;
+        env.storage().instance().set(&DataKey::Paused, &false);
+        Self::extend_instance(&env);
+
+        Unpaused { admin }.publish(&env);
+        Ok(())
+    }
+
+    /// Whether ratings are paused (view).
+    pub fn is_paused(env: Env) -> bool {
+        env.storage()
+            .instance()
+            .get(&DataKey::Paused)
+            .unwrap_or(false)
+    }
+
     /// Upgrade the contract to a new WASM binary. Admin only.
     ///
     /// `new_wasm_hash` must be the hash of bytecode already installed on the
@@ -386,6 +433,7 @@ impl ReputationContract {
         escrow_id: u64,
         score: u32,
     ) -> Result<(), ReputationError> {
+        Self::require_not_paused(&env)?;
         rater.require_auth();
 
         if !(1..=5).contains(&score) {
@@ -610,6 +658,18 @@ impl ReputationContract {
         normalized.try_into().map_err(|_| ReputationError::Overflow)
     }
 
+    fn require_not_paused(env: &Env) -> Result<(), ReputationError> {
+        if env
+            .storage()
+            .instance()
+            .get(&DataKey::Paused)
+            .unwrap_or(false)
+        {
+            return Err(ReputationError::Paused);
+        }
+        Ok(())
+    }
+
     fn require_admin(env: &Env) -> Result<Address, ReputationError> {
         let admin: Address = env
             .storage()
@@ -653,3 +713,6 @@ mod test;
 
 #[cfg(test)]
 mod rotation_test;
+
+#[cfg(test)]
+mod pause_test;

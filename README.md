@@ -168,6 +168,7 @@ state machine, cross-contract calls, and the backend's role — see
 | `init(admin, escrow_contract)` | One-shot setup |
 | `set_escrow_contract(escrow_contract)` | Admin-only, for rotating the trusted escrow contract |
 | `set_code(new_wasm_hash)` | Admin-only; upgrades the contract bytecode in place, keeping ratings and aggregates |
+| `pause()` / `unpause()` / `is_paused()` | Admin-only circuit breaker for `submit` (fails with `Paused`); reads keep working |
 | `submit(rater, ratee, escrow_id, score)` | 1–5 rating for a `Completed` job, one per pair per job |
 | `get_aggregate(address)` | Amount-weighted `{ total_score, weight, count }` |
 | `get_rating(rater, escrow_id)` | A single rating |
