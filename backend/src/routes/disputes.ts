@@ -642,6 +642,79 @@ disputesRouter.get("/:id/approvals", async (req, res, next) => {
   }
 });
 
+// GET /api/disputes/:id/events — authorized dispute & governance audit feed (#530).
+//
+// Exposes dispute-scoped ChainEvents (e.g. `approved`, `raised`,
+// `dispute_resolved`), escrow-scoped events for the underlying job, and relevant
+// governance/configuration events (`threshold_updated`, `arbitrator_added`,
+// `arbitrator_removed`, `dispute_contract_updated`, `code_updated`, etc.) to
+// the job's client, freelancer, or a configured arbitrator.
+disputesRouter.get("/:id/events", requireAuth, async (req, res, next) => {
+  try {
+    const dispute = await prisma.dispute.findFirst({
+      where: { id: req.params.id, onChainId: { not: null } },
+      include: {
+        job: {
+          include: {
+            client: { select: { stellarAddress: true } },
+            freelancer: { select: { stellarAddress: true } },
+          },
+        },
+      },
+    });
+    if (!dispute || dispute.onChainId === null) {
+      throw new AppError(404, "Dispute not found");
+    }
+
+    const caller = res.locals.stellarAddress;
+    const isParticipant =
+      caller === dispute.job.client.stellarAddress ||
+      (dispute.job.freelancer?.stellarAddress != null &&
+        caller === dispute.job.freelancer.stellarAddress);
+    const arbitrators = await getArbitratorPanel();
+    const isArbitrator = isListed(caller, arbitrators);
+    if (!isParticipant && !isArbitrator) {
+      throw new AppError(403, "Not authorized to view audit events for this dispute");
+    }
+
+    const scopeFilters: Array<Record<string, unknown>> = [
+      { disputeId: dispute.onChainId },
+      {
+        action: {
+          in: [
+            "threshold_updated",
+            "arbitrator_added",
+            "arbitrator_removed",
+            "dispute_contract_updated",
+            "dispute_contract_proposed",
+            "dispute_contract_cancelled",
+            "code_updated",
+            "paused",
+            "unpaused",
+          ],
+        },
+      },
+    ];
+    if (dispute.job.escrowId !== null) {
+      scopeFilters.push({ escrowId: dispute.job.escrowId });
+    }
+
+    const events = await prisma.chainEvent.findMany({
+      where: { OR: scopeFilters },
+      orderBy: [{ ledger: "asc" }, { id: "asc" }],
+    });
+
+    res.json({
+      disputeId: dispute.id,
+      onChainId: dispute.onChainId.toString(),
+      escrowId: dispute.job.escrowId?.toString() ?? null,
+      events,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
 // POST /api/disputes/:id/evidence — a party adds a note and/or attachment (#78).
 //
 // Only while the dispute is RAISED: PENDING is not a dispute yet, and once the

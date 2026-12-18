@@ -229,6 +229,16 @@ is `CodeUpdated`.
 - Event decoder and known-event list: `backend/src/lib/events.ts`
   (`KNOWN_EVENTS`); topic mapping: `EVENT_TOPIC_FIELDS` in
   `backend/src/indexer.ts`.
+- `ChainEvent` audit persistence (#530): `buildChainEvent` persists
+  escrow-scoped events (`escrowId`), dispute-scoped events (`disputeId`,
+  e.g. `approved` votes without `escrow_id`), and governance/configuration
+  events (`CONFIG_AUDIT_EVENTS`, e.g. `threshold_updated`, `arbitrator_added`,
+  `arbitrator_removed`, `dispute_contract_updated`, `code_updated`,
+  `paused`/`unpaused`) with `contractId` and typed JSON `payload`. Escrow
+  receipts (`GET /api/escrow/:escrowId/receipt`) and authorized dispute audit
+  feeds (`GET /api/disputes/:id/events`) surface these records while
+  user transaction feeds (`GET /api/users/:address/transactions`) remain
+  scoped to the user's `escrowId`s.
 - Contract event assertions: `contracts/escrow/src/test.rs`,
   `contracts/dispute/src/test.rs`, and `contracts/reputation/src/test.rs` assert
   emitted topic/data payloads alongside state transitions.

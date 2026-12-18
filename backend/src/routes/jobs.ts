@@ -361,7 +361,7 @@ jobsRouter.get("/:id", optionalAuth, async (req, res, next) => {
         // PENDING rows are intents whose transaction was built but not confirmed;
         // they must not appear on a job either (#32).
         disputes: { where: { onChainId: { not: null } }, orderBy: { createdAt: "asc" } },
-        ratings: true,
+        ratings: { where: { status: "CONFIRMED" } },
         proposals: { include: { freelancer: true }, orderBy: { createdAt: "desc" } },
       },
     });

@@ -299,6 +299,77 @@ describe("chain event history (#72)", () => {
     expect(first?.id).toBe("5-funded-7");
     expect(second?.id).toBe(first?.id);
   });
+
+  it("persists dispute-scoped approved events without escrow_id (#530)", () => {
+    const approved: ContractEventLike = {
+      ...makeTopicEvent(
+        "approved",
+        99n,
+        {
+          arbitrator: Address.fromString(Keypair.random().publicKey()).toScVal(),
+          client_share: nativeToScVal(1_500_000n, { type: "i128" }),
+          freelancer_share: nativeToScVal(500_000n, { type: "i128" }),
+          approval_count: nativeToScVal(1, { type: "u32" }),
+        },
+        88,
+      ),
+      id: "evt-approved-99",
+      txHash: "b".repeat(64),
+    };
+
+    const row = buildChainEvent(approved, "approved", eventFields(approved));
+    expect(row).toMatchObject({
+      id: "evt-approved-99",
+      escrowId: null,
+      disputeId: 99n,
+      action: "approved",
+      amount: "2000000",
+      txHash: "b".repeat(64),
+      ledger: 88,
+    });
+    expect(row?.payload).toMatchObject({
+      dispute_id: "99",
+      client_share: "1500000",
+      freelancer_share: "500000",
+    });
+  });
+
+  it("persists governance and configuration events with contractId and payload (#530)", () => {
+    const admin = Keypair.random().publicKey();
+    const thresholdEvt: ContractEventLike = {
+      id: "evt-thresh-1",
+      ledger: 105,
+      contractId: "CDISPUTECONTRACT",
+      eventIndex: 2,
+      txHash: "c".repeat(64),
+      topic: [
+        xdr.ScVal.scvSymbol("threshold_updated"),
+        Address.fromString(admin).toScVal(),
+      ],
+      value: mapVal({
+        threshold: nativeToScVal(2, { type: "u32" }),
+        panel_version: nativeToScVal(3, { type: "u32" }),
+      }),
+    };
+
+    const row = buildChainEvent(thresholdEvt, "threshold_updated", eventFields(thresholdEvt));
+    expect(row).toMatchObject({
+      id: "evt-thresh-1",
+      escrowId: null,
+      disputeId: null,
+      contractId: "CDISPUTECONTRACT",
+      eventIndex: 2,
+      action: "threshold_updated",
+      amount: null,
+      txHash: "c".repeat(64),
+      ledger: 105,
+    });
+    expect(row?.payload).toMatchObject({
+      admin,
+      threshold: 2,
+      panel_version: 3,
+    });
+  });
 });
 
 describe("processContractEvents", () => {
@@ -1492,12 +1563,15 @@ describe("dispatchEvent", () => {
       makeStore([fakeJob()], ratings),
     );
 
-    expect(ratings).toEqual([
+    expect(ratings).toMatchObject([
       {
         jobId: "job_1",
         raterId: `user_${rater}`,
         rateeId: `user_${ratee}`,
         score: 4,
+        status: "CONFIRMED",
+        confirmedEventId: "evt-10",
+        confirmedLedger: 10,
       },
     ]);
   });

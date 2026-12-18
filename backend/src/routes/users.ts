@@ -258,6 +258,7 @@ const getFreelancersHandler = async (
             AVG(r."score")::float AS "averageScore",
             COUNT(*)::int AS "totalRatings"
           FROM "Rating" r
+          WHERE r."status" = 'CONFIRMED'
           GROUP BY r."rateeId"
         ),
         job_metrics AS (
@@ -368,10 +369,11 @@ usersRouter.get("/:address/transactions", async (req, res, next) => {
 
     sendCachedJson(req, res, {
       data: events.map((event) => {
-        const symbol = assetByEscrow.get(event.escrowId.toString()) ?? null;
+        const escrowIdStr = event.escrowId !== null ? event.escrowId.toString() : null;
+        const symbol = escrowIdStr !== null ? (assetByEscrow.get(escrowIdStr) ?? null) : null;
         return {
           id: event.id,
-          escrowId: event.escrowId.toString(),
+          escrowId: escrowIdStr,
           action: event.action,
           amount: event.amount === null ? null : formatBaseUnitsForAsset(event.amount.toString(), symbol),
           asset: symbol,
