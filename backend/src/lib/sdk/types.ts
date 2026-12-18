@@ -169,4 +169,5 @@ export enum ReputationErrorCode {
   InvalidEscrowContract = 12,
   NoPendingEscrowContract = 13,
   EscrowContractTimelockActive = 14,
+  ZeroWeight = 15,
 }
