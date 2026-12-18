@@ -14,7 +14,9 @@
  *   on every unread refresh. See the comment on the cache below.
  */
 
-export const API_BASE_URL = import.meta.env.VITE_API_URL ?? "http://localhost:3000";
+import { getFrontendConfig } from "./config";
+
+export const API_BASE_URL = getFrontendConfig().apiBaseUrl;
 
 import { instrumentedFetch } from "./webVitals";
 import {

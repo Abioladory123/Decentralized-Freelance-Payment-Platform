@@ -116,6 +116,8 @@ const baseSchema = z.object({
   METRICS_TOKEN: z.string().optional(),
   // Explicit opt-in for unauthenticated metrics in local development only.
   ALLOW_UNAUTHENTICATED_METRICS: strictBoolean(false),
+  // Temporary override to allow readiness to pass despite stale/drifted contracts (#541).
+  ALLOW_STALE_CONTRACTS: strictBoolean(false),
   CLEANUP_INTERVAL_MS: z.coerce.number().int().min(0).default(15 * 60 * 1000),
   // Cleanup retention policy (issue #554)
   CLEANUP_BATCH_SIZE: z.coerce.number().int().positive().default(500),

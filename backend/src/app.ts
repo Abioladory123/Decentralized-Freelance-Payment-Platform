@@ -11,6 +11,8 @@ import { isAllowedOrigin, parseList } from "./lib/access";
 import { jsonReplacer } from "./lib/json";
 import { sendCachedJson } from "./lib/cache";
 import { checkSorobanRpcHealth } from "./lib/soroban";
+import { evaluateContractFreshness } from "./lib/contractFreshness";
+import { checkContractFreshnessAlert } from "./lib/alerts";
 import { requireJsonContentType } from "./middleware/contentType";
 import { errorHandler } from "./middleware/errorHandler";
 import { notFoundHandler } from "./middleware/notFound";
@@ -209,7 +211,8 @@ export async function createApp() {
   );
   app.use("/api/users/auth", createAuthRateLimiter(authLimit));
 
-  const handleHealth = async (_req: express.Request, res: express.Response) => {
+  const handleHealth = async (req: express.Request, res: express.Response) => {
+    const isReadinessProbe = req.path === "/ready";
     const dbOk = await checkDbHealth();
     const indexerOk = await checkIndexerHealth();
     const rpcOk = await checkSorobanRpcHealth();
@@ -222,6 +225,45 @@ export async function createApp() {
     });
     const replicationStatus = replication.configured ? { replication } : {};
 
+    const contractsReport = await evaluateContractFreshness({
+      ESCROW_CONTRACT_ID: config.ESCROW_CONTRACT_ID,
+      DISPUTE_CONTRACT_ID: config.DISPUTE_CONTRACT_ID,
+      REPUTATION_CONTRACT_ID: config.REPUTATION_CONTRACT_ID,
+      USDC_CONTRACT_ID: config.USDC_CONTRACT_ID,
+      XLM_CONTRACT_ID: config.XLM_CONTRACT_ID,
+      ARBITRATOR_ADDRESSES: config.ARBITRATOR_ADDRESSES,
+      DEFAULT_ASSET: config.DEFAULT_ASSET,
+    });
+    if (contractsReport.configured) {
+      void checkContractFreshnessAlert(contractsReport);
+    }
+    const contractsStatus = contractsReport.configured
+      ? {
+          contracts: {
+            healthy: contractsReport.healthy,
+            idStatus: contractsReport.idFreshness.status,
+            syncStatus: contractsReport.configSync.status,
+            overrideActive: config.ALLOW_STALE_CONTRACTS,
+            checkedAt: contractsReport.checkedAt,
+            ...(contractsReport.idFreshness.status === "stale"
+              ? {
+                  mismatches: contractsReport.idFreshness.mismatches,
+                  missing: contractsReport.idFreshness.missing,
+                }
+              : {}),
+            ...(contractsReport.configSync.status === "drifted"
+              ? { configMismatches: contractsReport.configSync.mismatches }
+              : {}),
+            ...(contractsReport.configSync.status === "unverifiable"
+              ? {
+                  reason: contractsReport.configSync.reason,
+                  cause: contractsReport.configSync.cause,
+                }
+              : {}),
+          },
+        }
+      : {};
+
     if (!dbOk || !indexerOk) {
       return res.status(503).json({
         status: "unhealthy",
@@ -229,6 +271,7 @@ export async function createApp() {
         indexer: indexerOk,
         rpc: rpcOk,
         ...replicationStatus,
+        ...contractsStatus,
       });
     }
 
@@ -239,6 +282,7 @@ export async function createApp() {
         indexer: indexerOk,
         rpc: false,
         ...replicationStatus,
+        ...contractsStatus,
       });
     }
 
@@ -251,9 +295,36 @@ export async function createApp() {
         indexer: indexerOk,
         rpc: rpcOk,
         ...replicationStatus,
+        ...contractsStatus,
         message: replication.connected
           ? `Read replica lag ${replication.lagSeconds ?? "unknown"}s exceeds ${replication.thresholdSeconds}s threshold`
           : `Read replica is unreachable${replication.error ? `: ${replication.error}` : ""}`,
+      });
+    }
+
+    // Contract freshness / on-chain config drift (#541):
+    // Readiness (/ready) fails closed in production unless ALLOW_STALE_CONTRACTS=true.
+    // Liveness (/health) and non-production probes report degraded with diagnostics.
+    if (contractsReport.configured && !contractsReport.healthy) {
+      const failClosed =
+        isReadinessProbe && config.NODE_ENV === "production" && !config.ALLOW_STALE_CONTRACTS;
+      return res.status(failClosed ? 503 : 200).json({
+        status: "degraded",
+        db: dbOk,
+        indexer: indexerOk,
+        rpc: rpcOk,
+        ...replicationStatus,
+        ...contractsStatus,
+        message:
+          contractsReport.idFreshness.status === "stale"
+            ? "Configured contract IDs do not match deployment manifest"
+            : contractsReport.configSync.status === "drifted"
+              ? "On-chain contract configuration drifted from expected settings"
+              : `On-chain contract configuration could not be verified: ${
+                  contractsReport.configSync.status === "unverifiable"
+                    ? contractsReport.configSync.reason
+                    : "unknown"
+                }`,
       });
     }
 
@@ -270,6 +341,7 @@ export async function createApp() {
         indexer: false,
         rpc: true,
         ...replicationStatus,
+        ...contractsStatus,
         ...reconciliationStatus,
         message: "Indexer has not advanced recently",
       });
@@ -285,6 +357,7 @@ export async function createApp() {
         indexer: true,
         rpc: true,
         ...replicationStatus,
+        ...contractsStatus,
         ...reconciliationStatus,
         message:
           reconciliation.lastStatus === "FAILED"
@@ -301,6 +374,7 @@ export async function createApp() {
       indexer: true,
       rpc: true,
       ...replicationStatus,
+      ...contractsStatus,
       ...reconciliationStatus,
     });
   };

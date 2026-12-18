@@ -22,13 +22,13 @@ import {
   Account,
   BASE_FEE,
   Contract,
-  Networks,
   SorobanRpc,
   TransactionBuilder,
   scValToNative,
   xdr,
 } from "@stellar/stellar-sdk";
 import { formatAmount, getAsset, toBaseUnits, type AssetCode } from "./assets";
+import { getFrontendConfig, NETWORK_CONFIG, type NetworkName } from "./config";
 import {
   ContractReadError,
   SubmissionError,
@@ -39,26 +39,14 @@ import {
 } from "./errors";
 
 // ---------------------------------------------------------------------------
-// Network config
+// Network config (validated via lib/config.ts, issue #543)
 // ---------------------------------------------------------------------------
 
-export type NetworkName = "testnet" | "mainnet";
+export type { NetworkName };
 
-const NETWORK_CONFIG = {
-  testnet: {
-    networkPassphrase: Networks.TESTNET,
-    rpcUrl: "https://soroban-testnet.stellar.org",
-    horizonUrl: "https://horizon-testnet.stellar.org",
-  },
-  mainnet: {
-    networkPassphrase: Networks.PUBLIC,
-    rpcUrl: "https://soroban-mainnet.stellar.org",
-    horizonUrl: "https://horizon.stellar.org",
-  },
-} as const;
+const runtimeConfig = getFrontendConfig();
 
-export const ACTIVE_NETWORK: NetworkName =
-  (import.meta.env.VITE_NETWORK as NetworkName) ?? "testnet";
+export const ACTIVE_NETWORK: NetworkName = runtimeConfig.network;
 
 export const { networkPassphrase, rpcUrl, horizonUrl } =
   NETWORK_CONFIG[ACTIVE_NETWORK];
@@ -82,11 +70,11 @@ export const explorerContractUrl = (contractId: string): string =>
 // ---------------------------------------------------------------------------
 
 export const CONTRACT_ADDRESSES = {
-  escrow: import.meta.env.VITE_ESCROW_CONTRACT_ID ?? "",
-  dispute: import.meta.env.VITE_DISPUTE_CONTRACT_ID ?? "",
-  reputation: import.meta.env.VITE_REPUTATION_CONTRACT_ID ?? "",
+  escrow: runtimeConfig.contracts.escrow,
+  dispute: runtimeConfig.contracts.dispute,
+  reputation: runtimeConfig.contracts.reputation,
   /** USDC issued by Circle on Stellar */
-  usdc: import.meta.env.VITE_USDC_CONTRACT_ID ?? "",
+  usdc: runtimeConfig.contracts.usdc,
 } as const;
 
 export const server = new SorobanRpc.Server(rpcUrl, { allowHttp: false });

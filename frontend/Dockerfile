@@ -34,7 +34,7 @@ ENV VITE_NETWORK=$VITE_NETWORK \
     VITE_READONLY_SOURCE=$VITE_READONLY_SOURCE \
     VITE_SENTRY_DSN=$VITE_SENTRY_DSN
 
-RUN npm run build
+RUN npm run build && node scripts/generate-nginx-conf.mjs nginx.conf /tmp/nginx.conf
 
 # Unprivileged nginx (runs as `nginx`, uid 101): pid file and temp paths live
 # under /tmp and the master process never holds root, so a bug in a request
@@ -43,7 +43,7 @@ RUN npm run build
 # port mapping in docker-compose.yml.
 FROM nginxinc/nginx-unprivileged:alpine
 COPY --from=builder --chown=nginx:nginx /app/dist /usr/share/nginx/html
-COPY --chown=nginx:nginx nginx.conf /etc/nginx/conf.d/default.conf
+COPY --from=builder --chown=nginx:nginx /tmp/nginx.conf /etc/nginx/conf.d/default.conf
 # Stated explicitly (not just inherited from the base image) so the intent is
 # visible — and testable — right here.
 USER nginx
