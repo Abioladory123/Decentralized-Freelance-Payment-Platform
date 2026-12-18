@@ -127,6 +127,7 @@ pub enum EscrowError {
 #[contractclient(name = "EscrowClient")]
 pub trait EscrowInterface {
     fn get(env: Env, escrow_id: u64) -> Result<EscrowData, EscrowError>;
+    fn dispute_contract(env: Env) -> Result<Address, EscrowError>;
     fn resolve(
         env: Env,
         escrow_id: u64,

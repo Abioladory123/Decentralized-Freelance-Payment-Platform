@@ -484,7 +484,8 @@ impl DisputeContract {
     /// Raise a dispute for a frozen escrow.
     ///
     /// Verifies against the escrow contract that the escrow is `Disputed` and the
-    /// caller is a participant. Returns the dispute ID.
+    /// caller is a participant. The escrow must also report this contract as its
+    /// dispute contract, otherwise `EscrowRejected`. Returns the dispute ID.
     pub fn raise(
         env: Env,
         escrow_id: u64,
@@ -512,6 +513,15 @@ impl DisputeContract {
             .try_get(&escrow_id)
             .map_err(|_| DisputeError::EscrowNotFound)?
             .map_err(|_| DisputeError::EscrowNotFound)?;
+        // The escrow has to name this contract as its resolver. Otherwise any
+        // contract that reports a `Disputed` escrow could fill dispute storage.
+        let resolver: Address = EscrowClient::new(&env, &escrow_contract)
+            .try_dispute_contract()
+            .map_err(|_| DisputeError::EscrowRejected)?
+            .map_err(|_| DisputeError::EscrowRejected)?;
+        if resolver != env.current_contract_address() {
+            return Err(DisputeError::EscrowRejected);
+        }
         if escrow.status != EscrowStatus::Disputed {
             return Err(DisputeError::EscrowNotDisputed);
         }
@@ -903,3 +913,6 @@ impl DisputeContract {
 
 #[cfg(test)]
 mod test;
+
+#[cfg(test)]
+mod escrow_check_test;

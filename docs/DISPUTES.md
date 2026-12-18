@@ -393,3 +393,11 @@ Archival and recovery assumptions for indexers:
   `dispute_for` `NotFound` as proof that no dispute was ever raised.
 - Tests in `contracts/dispute/src/test.rs` advance the ledger sequence to cover
   every live key and simulate missing entries to cover archival behavior.
+
+## Which escrow can raise a dispute
+
+`raise` calls the escrow's `dispute_contract()` view and requires it to return
+this dispute contract. An escrow that points at another resolver, or a contract
+that has no such view, is rejected with `EscrowRejected` and nothing is stored.
+A contract that lies about its resolver still passes this check, so the check
+narrows the surface but is not an allowlist.
