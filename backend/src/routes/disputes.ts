@@ -41,8 +41,9 @@
  */
 
 import { Router } from "express";
-import { createHash } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
+import { logger } from "../lib/logger";
 import { Contract } from "@stellar/stellar-sdk";
 import type { Dispute, Job, User } from "@prisma/client";
 import { config } from "../config";
@@ -188,6 +189,70 @@ function describeFile(fileUrl: string | undefined, fileSize: number | undefined)
   return { bytes: fileSize ?? 0, checksum: null, inline: false };
 }
 
+/** Canonical SHA-256 digest and byte size for any evidence submission (#534). */
+function computeEvidenceContentDigest(input: {
+  note?: string | null;
+  fileName?: string | null;
+  fileUrl?: string | null;
+  fileType?: string | null;
+  inlineBuffer?: Buffer | null;
+  inlineChecksum?: string | null;
+}): { contentHash: string; contentBytes: number } {
+  const canonical = JSON.stringify({
+    note: input.note ?? null,
+    fileName: input.fileName ?? null,
+    fileUrl: input.inlineChecksum ? null : (input.fileUrl ?? null),
+    fileType: input.fileType ?? null,
+    inlineSha256: input.inlineChecksum ?? null,
+  });
+  const contentHash = createHash("sha256").update(canonical, "utf8").digest("hex");
+  const contentBytes = input.inlineBuffer
+    ? input.inlineBuffer.length
+    : Buffer.byteLength(input.note ?? "", "utf8") +
+      Buffer.byteLength(input.fileUrl ?? "", "utf8");
+  return { contentHash, contentBytes };
+}
+
+function hashesMatch(expectedHex: string, actualHex: string): boolean {
+  const a = Buffer.from(expectedHex, "utf8");
+  const b = Buffer.from(actualHex, "utf8");
+  if (a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
+}
+
+/** Record an evidence read/download in the audit table and structured logs without leaking payloads (#534). */
+async function recordEvidenceAccess(
+  disputeId: string,
+  evidenceId: string | null,
+  actorAddress: string,
+  action: "LIST" | "READ_CONTENT",
+): Promise<void> {
+  logger.info({
+    event: "dispute_evidence_access",
+    disputeId,
+    ...(evidenceId ? { evidenceId } : {}),
+    actorAddress,
+    action,
+  });
+  const store = (prisma as unknown as {
+    disputeEvidenceAccessLog?: {
+      create?: (args: {
+        data: {
+          disputeId: string;
+          evidenceId: string | null;
+          actorAddress: string;
+          action: string;
+        };
+      }) => Promise<unknown>;
+    };
+  }).disputeEvidenceAccessLog;
+  if (typeof store?.create === "function") {
+    await store.create({
+      data: { disputeId, evidenceId, actorAddress, action },
+    });
+  }
+}
+
 /** Public metadata for an evidence row: inline data is fetched on demand. */
 function evidenceMetadata(row: {
   id: string;
@@ -198,6 +263,9 @@ function evidenceMetadata(row: {
   fileSize: number | null;
   fileType: string | null;
   checksum?: string | null;
+  contentHash?: string | null;
+  contentBytes?: number | null;
+  purgedAt?: Date | string | null;
   createdAt: Date | string;
   author?: { stellarAddress: string; displayName: string | null } | null;
 }) {
@@ -214,10 +282,14 @@ function evidenceMetadata(row: {
     fileSize: row.fileSize,
     fileType: row.fileType,
     checksum: row.checksum ?? null,
-    hasInlineContent: inline,
-    contentUrl: inline
-      ? `/api/disputes/${encodeURIComponent(row.disputeId)}/evidence/${encodeURIComponent(row.id)}/content`
-      : null,
+    contentHash: row.contentHash ?? null,
+    contentBytes: row.contentBytes ?? null,
+    purgedAt: row.purgedAt ?? null,
+    hasInlineContent: inline && !row.purgedAt,
+    contentUrl:
+      inline && !row.purgedAt
+        ? `/api/disputes/${encodeURIComponent(row.disputeId)}/evidence/${encodeURIComponent(row.id)}/content`
+        : null,
     createdAt: row.createdAt,
     author: row.author,
   };
@@ -937,6 +1009,15 @@ disputesRouter.post(
         throw err;
       }
 
+      logger.info({
+        event: "dispute_evidence_uploaded",
+        disputeId: dispute.id,
+        evidenceId: created.evidence.id,
+        actorAddress: addr,
+        contentHash: digest.contentHash,
+        contentBytes: digest.contentBytes,
+      });
+
       res.status(201).json({
         evidence: evidenceMetadata(created.evidence),
         usage: created.usage,
@@ -1005,6 +1086,8 @@ disputesRouter.get("/:id/evidence", requireAuth, async (req, res, next) => {
       }),
     ]);
 
+    await recordEvidenceAccess(dispute.id, null, addr, "LIST");
+
     res.json({
       evidence: page.map(evidenceMetadata),
       pageInfo: {
@@ -1045,7 +1128,14 @@ disputesRouter.get(
 
       const row = await prisma.disputeEvidence.findFirst({
         where: { id: req.params.evidenceId, disputeId: dispute.id },
-        select: { id: true, fileUrl: true, fileType: true, fileName: true },
+        select: {
+          id: true,
+          fileUrl: true,
+          fileType: true,
+          fileName: true,
+          checksum: true,
+          purgedAt: true,
+        },
       });
       if (!row) throw new AppError(404, "Evidence not found");
 
@@ -1069,6 +1159,22 @@ disputesRouter.get(
       const inline = row.fileUrl ? parseInlineDataUrl(row.fileUrl) : null;
       if (!inline) throw new AppError(404, "Evidence has no stored content");
 
+      const actualChecksum = createHash("sha256").update(inline.buffer).digest("hex");
+      if (row.checksum && !hashesMatch(row.checksum, actualChecksum)) {
+        logger.error({
+          event: "dispute_evidence_integrity_mismatch",
+          disputeId: dispute.id,
+          evidenceId: row.id,
+        });
+        throw new AppError(
+          500,
+          "Evidence integrity verification failed",
+          "EVIDENCE_INTEGRITY_MISMATCH",
+        );
+      }
+
+      await recordEvidenceAccess(dispute.id, row.id, addr, "READ_CONTENT");
+
       res.setHeader("Content-Type", row.fileType || inline.contentType || "application/octet-stream");
       res.setHeader("Content-Length", String(inline.buffer.length));
       res.send(inline.buffer);
@@ -1077,6 +1183,40 @@ disputesRouter.get(
     }
   },
 );
+
+// GET /api/disputes/:id/evidence/access-logs — audit log of evidence reads (#534).
+disputesRouter.get("/:id/evidence/access-logs", requireAuth, async (req, res, next) => {
+  try {
+    const addr = res.locals.stellarAddress;
+    const dispute = await loadDispute(req.params.id);
+
+    const isParty =
+      dispute.job.client.stellarAddress === addr ||
+      dispute.job.freelancer?.stellarAddress === addr;
+    if (!isParty && !(await isArbitrator(addr))) {
+      throw new AppError(403, "Only the parties or an arbitrator can view evidence access logs");
+    }
+    if (!dispute.onChainId) throw new AppError(404, "Dispute not found");
+
+    const logs = await prisma.disputeEvidenceAccessLog.findMany({
+      where: { disputeId: dispute.id },
+      orderBy: [{ createdAt: "desc" }],
+      take: 100,
+      select: {
+        id: true,
+        disputeId: true,
+        evidenceId: true,
+        actorAddress: true,
+        action: true,
+        createdAt: true,
+      },
+    });
+
+    res.json({ logs });
+  } catch (err) {
+    next(err);
+  }
+});
 
 // POST /api/disputes/:id/raise
 //
