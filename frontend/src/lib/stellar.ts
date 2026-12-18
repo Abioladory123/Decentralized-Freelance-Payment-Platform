@@ -48,13 +48,16 @@ const runtimeConfig = getFrontendConfig();
 
 export const ACTIVE_NETWORK: NetworkName = runtimeConfig.network;
 
-export const { networkPassphrase, rpcUrl, horizonUrl } =
-  NETWORK_CONFIG[ACTIVE_NETWORK];
+const baseNetworkConfig = NETWORK_CONFIG[ACTIVE_NETWORK];
+export const networkPassphrase = baseNetworkConfig.networkPassphrase;
+export const rpcUrl = import.meta.env.VITE_SOROBAN_RPC_URL || baseNetworkConfig.rpcUrl;
+export const horizonUrl = import.meta.env.VITE_HORIZON_URL || baseNetworkConfig.horizonUrl;
 
 /** stellar.expert uses `public` (not `mainnet`) in its explorer paths. */
 const EXPLORER_HOST: Record<NetworkName, string> = {
   testnet: "https://stellar.expert/explorer/testnet",
   mainnet: "https://stellar.expert/explorer/public",
+  standalone: "http://localhost:8000",
 };
 
 /** Link to a transaction on stellar.expert for the active network. */
@@ -77,7 +80,9 @@ export const CONTRACT_ADDRESSES = {
   usdc: runtimeConfig.contracts.usdc,
 } as const;
 
-export const server = new SorobanRpc.Server(rpcUrl, { allowHttp: false });
+export const server = new SorobanRpc.Server(rpcUrl, {
+  allowHttp: rpcUrl.startsWith("http://"),
+});
 
 // ---------------------------------------------------------------------------
 // Read-only simulation source

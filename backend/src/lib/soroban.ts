@@ -53,9 +53,15 @@ export async function checkSorobanRpcHealth(server: SorobanRpc.Server = sorobanS
   }
 }
 
+/** Resolve Stellar network passphrase from STELLAR_NETWORK setting. */
+export function getNetworkPassphrase(network: string): string {
+  if (network === "mainnet") return Networks.PUBLIC;
+  if (network === "standalone") return Networks.STANDALONE;
+  return Networks.TESTNET;
+}
+
 /** The passphrase the transaction must be signed against. */
-export const networkPassphrase =
-  config.STELLAR_NETWORK === "mainnet" ? Networks.PUBLIC : Networks.TESTNET;
+export const networkPassphrase = getNetworkPassphrase(config.STELLAR_NETWORK);
 
 export interface BuildTxOptions {
   /**

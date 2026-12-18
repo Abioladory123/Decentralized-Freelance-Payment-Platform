@@ -68,7 +68,7 @@ const baseSchema = z.object({
       "must be a PostgreSQL connection URL (postgres:// or postgresql://)",
     ),
   JWT_SECRET: z.string().min(32, "must be at least 32 characters"),
-  STELLAR_NETWORK: z.enum(["testnet", "mainnet"]).default("testnet"),
+  STELLAR_NETWORK: z.enum(["testnet", "mainnet", "standalone"]).default("testnet"),
   HORIZON_URL: optionalHttpUrl,
   SOROBAN_RPC_URL: z.string().url(),
   ESCROW_CONTRACT_ID: contractId,
@@ -212,6 +212,9 @@ const baseSchema = z.object({
   if (!isProduction) return;
 
   // --- Production-only fail-fast hardening -------------------------------
+  if (env.STELLAR_NETWORK === "standalone") {
+    issue(["STELLAR_NETWORK"], "standalone network is only allowed in local/development environments");
+  }
   const insecureSecretPatterns = [
     /change[_ -]?me/i,
     /dev[-_ ]?only/i,

@@ -682,7 +682,11 @@ export async function verifyContractConfigurationSync(
         options.sorobanServer ??
         new SorobanRpc.Server(rpcUrl, { allowHttp: rpcUrl.startsWith("http://") });
       const network =
-        process.env.STELLAR_NETWORK === "mainnet" ? Networks.PUBLIC : Networks.TESTNET;
+        process.env.STELLAR_NETWORK === "mainnet"
+          ? Networks.PUBLIC
+          : process.env.STELLAR_NETWORK === "standalone"
+            ? Networks.STANDALONE
+            : Networks.TESTNET;
       const account = new Account(SIMULATION_ONLY_SOURCE, "0");
       const contract = new Contract(contractId);
       const tx = new TransactionBuilder(account, { fee: BASE_FEE, networkPassphrase: network })
