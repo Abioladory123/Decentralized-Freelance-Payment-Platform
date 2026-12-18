@@ -860,6 +860,7 @@ export const EVENT_TOPIC_FIELDS: Record<string, string[]> = {
   escrow_contract_cancelled: ["admin"],
   paused: ["admin"],
   unpaused: ["admin"],
+  panel_updated: ["admin"],
 };
 
 /**

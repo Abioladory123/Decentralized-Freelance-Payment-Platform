@@ -328,6 +328,22 @@ pub struct DisputeTimeoutUpdated {
     pub new_timeout: u64,
 }
 
+/// Admin paused escrow operations.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Paused {
+    #[topic]
+    pub admin: Address,
+}
+
+/// Admin resumed escrow operations.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Unpaused {
+    #[topic]
+    pub admin: Address,
+}
+
 /// Admin upgraded the contract bytecode in place (see `docs/EVENTS.md`).
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -653,6 +669,8 @@ impl EscrowContract {
         admin.require_auth();
         env.storage().instance().set(&DataKey::Paused, &true);
         Self::extend_instance(&env);
+
+        Paused { admin }.publish(&env);
         Ok(())
     }
 
@@ -665,6 +683,8 @@ impl EscrowContract {
         admin.require_auth();
         env.storage().instance().set(&DataKey::Paused, &false);
         Self::extend_instance(&env);
+
+        Unpaused { admin }.publish(&env);
         Ok(())
     }
 
@@ -1779,3 +1799,6 @@ pub fn validate_resolution_split(
 
 #[cfg(test)]
 mod hardening_test;
+
+#[cfg(test)]
+mod admin_events_test;
