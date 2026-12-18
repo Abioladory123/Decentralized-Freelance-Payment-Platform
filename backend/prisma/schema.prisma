@@ -817,20 +817,32 @@ enum ProposalStatus {
 // Deliverables — off-chain milestone attachments (issue #65)
 // ---------------------------------------------------------------------------
 model Deliverable {
-  id           String    @id @default(cuid())
+  id           String            @id @default(cuid())
   milestoneId  String
-  milestone    Milestone @relation(fields: [milestoneId], references: [id], onDelete: Cascade)
+  milestone    Milestone         @relation(fields: [milestoneId], references: [id], onDelete: Cascade)
+  version      Int               @default(1)
+  status       DeliverableStatus @default(CURRENT)
+  replacesId   String?           @unique
+  replaces     Deliverable?      @relation("DeliverableReplacement", fields: [replacesId], references: [id], onDelete: SetNull)
+  replacedBy   Deliverable?      @relation("DeliverableReplacement")
+  replacedAt   DateTime?
   fileName     String
   fileUrl      String
   fileSize     Int?
   fileType     String?
   description  String?
   uploadedById String
-  uploadedBy   User      @relation("UploadedDeliverables", fields: [uploadedById], references: [id])
-  createdAt    DateTime  @default(now())
+  uploadedBy   User              @relation("UploadedDeliverables", fields: [uploadedById], references: [id])
+  createdAt    DateTime          @default(now())
 
-  @@index([milestoneId])
+  @@unique([milestoneId, version])
+  @@index([milestoneId, status])
   @@index([uploadedById])
+}
+
+enum DeliverableStatus {
+  CURRENT
+  SUPERSEDED
 }
 
 // ---------------------------------------------------------------------------

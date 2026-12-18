@@ -407,6 +407,12 @@ export interface ProposalApi {
 export interface DeliverableApi {
   id: string;
   milestoneId: string;
+  version?: number;
+  status?: "CURRENT" | "SUPERSEDED";
+  replacesId?: string | null;
+  replacedAt?: string | null;
+  replaces?: { id: string; version: number; fileName: string } | null;
+  replacedBy?: { id: string; version: number; fileName: string; createdAt: string } | null;
   fileName: string;
   fileUrl: string;
   fileSize?: number | null;
@@ -453,6 +459,7 @@ export interface JobApi {
   verifiedAt?: string | null;
   /** ISO timestamp the off-chain record was created; used to order history. */
   createdAt?: string;
+  expiresAt?: string | null;
   client?: { stellarAddress: string; displayName?: string | null } | null;
   freelancer?: { stellarAddress: string } | null;
   /** Present on the list/detail responses; used by the activity summary (#73). */
@@ -1747,6 +1754,40 @@ export async function uploadJobMilestoneDeliverable(
     token,
   );
   if (!res.ok) throw await parseApiError(res, `Could not upload deliverable (HTTP ${res.status})`);
+  return (await res.json()) as DeliverableApi;
+}
+
+/** Replace an existing current deliverable on a milestone by job id and index (#523). */
+export async function replaceJobMilestoneDeliverable(
+  jobId: string,
+  milestoneIndex: number,
+  deliverableId: string,
+  input: {
+    fileName: string;
+    fileUrl: string;
+    fileSize?: number;
+    fileType?: string;
+    description?: string;
+    expectedVersion?: number;
+  },
+  token: string,
+  options?: { signal?: AbortSignal },
+): Promise<DeliverableApi> {
+  const res = await apiFetchWithAuth(
+    undefined,
+    `${API_BASE_URL}/api/jobs/${encodeURIComponent(jobId)}/milestones/${milestoneIndex}/deliverables/${encodeURIComponent(deliverableId)}/replace`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(input),
+      ...(options?.signal ? { signal: options.signal } : {}),
+    },
+    token,
+  );
+  if (!res.ok) throw await parseApiError(res, `Could not replace deliverable (HTTP ${res.status})`);
   return (await res.json()) as DeliverableApi;
 }
 
