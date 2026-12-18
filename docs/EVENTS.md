@@ -150,7 +150,9 @@ Data fields are listed in declaration order (map keys are field-name symbols).
 > even though `amount` is only the remainder refunded by that call — anything
 > released earlier stays with the freelancer and is not clawed back. Do not
 > accumulate it as a payment; the indexer sets `Milestone.releasedAmount` to the
-> milestone's full amount.
+> milestone's full amount. The contract keeps the refunded part in
+> `refunded_amount(escrow_id, index)`, so the freelancer's share of a settled
+> milestone is `released_amount` minus that value.
 >
 > **What `resolve` emits.** `escrow.resolve` emits `resolved` (plus
 > `dispute_bond_refunded` when a bond was recorded and is `> 0`), and sets every

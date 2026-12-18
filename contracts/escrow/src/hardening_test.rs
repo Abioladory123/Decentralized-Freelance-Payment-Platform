@@ -233,3 +233,46 @@ fn a_reentrant_token_cannot_release_twice() {
     assert!(!data.milestones.get(1).unwrap().released);
     assert_eq!(token.balance(&f.freelancer), 0);
 }
+
+#[test]
+fn reclaim_records_how_much_went_back_to_the_client() {
+    let f = setup();
+    let mut milestones = Vec::new(&f.env);
+    for amount in [400, 600] {
+        milestones.push_back(Milestone {
+            amount,
+            released: false,
+            released_amount: 0,
+            deadline: 2_000,
+        });
+    }
+    let id = f
+        .c()
+        .create(&f.client, &f.freelancer, &f.token, &milestones, &10_000);
+    f.c().fund(&id);
+    f.c().release_partial(&id, &0, &150);
+    f.env.ledger().set_timestamp(2_001);
+
+    f.c().reclaim_milestone(&id, &0);
+    f.c().reclaim_milestone(&id, &1);
+
+    // Both settle in full on chain, but the refunded part is recorded.
+    assert_eq!(
+        f.c().get(&id).milestones.get(0).unwrap().released_amount,
+        400
+    );
+    assert_eq!(f.c().refunded_amount(&id, &0), 250);
+    assert_eq!(f.c().refunded_amount(&id, &1), 600);
+    let token = TokenClient::new(&f.env, &f.token);
+    assert_eq!(token.balance(&f.freelancer), 150);
+    assert_eq!(token.balance(&f.client), 9_850);
+}
+
+#[test]
+fn a_released_milestone_has_no_refund() {
+    let f = setup();
+    let id = f.funded();
+    f.c().release_milestone(&id, &0);
+    assert_eq!(f.c().refunded_amount(&id, &0), 0);
+    assert_eq!(f.c().refunded_amount(&id, &1), 0);
+}

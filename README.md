@@ -146,6 +146,7 @@ state machine, cross-contract calls, and the backend's role — see
 | `reclaim_after_dispute_timeout(escrow_id)` | Client-only escape hatch once the configured dispute timelock passes |
 | `claim_stalled_dispute(escrow_id)` | Freelancer-only; 7 days after the dispute deadline, splits the held funds equally |
 | `reclaim_milestone(escrow_id, milestone_index)` | Client-only; refunds one overdue milestone's unreleased remainder once that milestone's own `deadline` passes, without waiting for the escrow expiry. Earlier partial releases are not clawed back |
+| `refunded_amount(escrow_id, milestone_index)` | View: the part of a milestone returned to the client by a reclaim or refund; the freelancer was paid `released_amount` minus this |
 | `resolve(escrow_id, client_share, freelancer_share)` | Dispute-contract-only; splits the funds and returns the recorded dispute bond |
 | `reclaim_expired(escrow_id)` | Client-only refund of the unreleased remainder after expiry; earlier partial releases are not clawed back |
 | `get(escrow_id)` / `dispute_deadline(escrow_id)` / `dispute_contract()` / `dispute_timeout_seconds()` / `dispute_bond()` / `max_active_disputes()` / `active_dispute_count(address)` / `get_dispute_bond(escrow_id)` | Read-only views |
