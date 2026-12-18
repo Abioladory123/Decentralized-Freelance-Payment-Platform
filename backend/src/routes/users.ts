@@ -268,7 +268,10 @@ const getFreelancersHandler = async (
             )::float AS "averageScore",
             COUNT(*) FILTER (WHERE TRUNC(j."totalAmount" * 10000000) > 0)::int AS "totalRatings"
           FROM "Rating" r
+          INNER JOIN "Job" j ON j."id" = r."jobId"
           WHERE r."status" = 'CONFIRMED'
+            AND j."status"::text = 'COMPLETED'
+            AND j."escrowId" IS NOT NULL
           GROUP BY r."rateeId"
         ),
         job_metrics AS (

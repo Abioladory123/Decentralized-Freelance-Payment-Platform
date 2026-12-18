@@ -938,6 +938,14 @@ disputesRouter.post(
 
       const file = describeFile(fileUrl, fileSize);
       const attachmentBytes = file.bytes;
+      const digest = computeEvidenceContentDigest({
+        note: note ?? null,
+        fileName: fileName ?? null,
+        fileUrl: fileUrl ?? null,
+        fileType: attachment?.ok ? attachment.normalizedFileType : null,
+        inlineBuffer: inline?.buffer ?? null,
+        inlineChecksum: file.checksum,
+      });
       const contentType =
         attachment?.ok && attachment.normalizedFileType
           ? attachment.normalizedFileType
@@ -995,6 +1003,8 @@ disputesRouter.post(
               fileSize: fileSize ?? (inline ? inline.buffer.length : null),
               fileType: attachment?.ok ? attachment.normalizedFileType : null,
               checksum: file.checksum,
+              contentHash: digest.contentHash,
+              contentBytes: digest.contentBytes,
             },
             include: { author: evidenceAuthor },
           });
@@ -1016,8 +1026,8 @@ disputesRouter.post(
         disputeId: dispute.id,
         evidenceId: created.evidence.id,
         actorAddress: addr,
-        contentHash: file.checksum,
-        contentBytes: file.bytes,
+        contentHash: digest.contentHash,
+        contentBytes: digest.contentBytes,
       });
 
       res.status(201).json({
@@ -1140,6 +1150,9 @@ disputesRouter.get(
         },
       });
       if (!row) throw new AppError(404, "Evidence not found");
+      if (row.purgedAt) {
+        throw new AppError(410, "Evidence content has been purged", "EVIDENCE_PURGED");
+      }
 
       const safeFileName = (row.fileName ?? "evidence").replace(/[^a-zA-Z0-9._-]/g, "_");
       res.setHeader("X-Content-Type-Options", "nosniff");

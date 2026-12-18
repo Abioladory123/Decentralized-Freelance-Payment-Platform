@@ -18,7 +18,7 @@ fn rotation_waits_for_the_timelock() {
     let admin = Address::generate(&env);
     let first = Address::generate(&env);
     let second = Address::generate(&env);
-    let id = env.register(ReputationContract, ());
+    let id = env.register(ReputationContract, (&admin,));
     let rep = ReputationContractClient::new(&env, &id);
     rep.init(&admin, &first);
 
@@ -46,7 +46,7 @@ fn unusable_escrow_contracts_are_rejected() {
         &env,
         "GBRPYHIL2CI3FNQ4BXLFMNDLFJUNPU2HY3ZMFSHONUCEOASW7QC7OX2H",
     );
-    let id = env.register(ReputationContract, ());
+    let id = env.register(ReputationContract, (&admin,));
     let rep = ReputationContractClient::new(&env, &id);
     for bad in [admin.clone(), account, id.clone()] {
         let res = rep.try_init(&admin, &bad);
