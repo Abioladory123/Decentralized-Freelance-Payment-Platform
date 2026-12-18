@@ -49,6 +49,8 @@ import type { Dispute, Job, User } from "@prisma/client";
 import { config } from "../config";
 import { prisma } from "../db";
 import { getAsset, fromBaseUnits, toBaseUnits } from "../lib/assets";
+import { recordImmutableDisputeResolution } from "../lib/disputeResolution";
+import { sanitizedTextSchema } from "../lib/sanitizeSchema";
 import {
   MAX_EVIDENCE_FILE_BYTES,
   validateEvidenceAttachment,
@@ -1442,6 +1444,7 @@ export const RESOLUTION_ATTEMPT_TTL_MS = 15 * 60 * 1000;
 export const resolveSchema = z.object({
   clientShare: z.number().finite().min(0),
   freelancerShare: z.number().finite().min(0),
+  rationale: sanitizedTextSchema({ max: 2000 }).optional(),
 });
 
 function isOpenOnChainDisputeStatus(status: string): boolean {
@@ -1482,7 +1485,7 @@ function shareToBaseUnits(amount: number, decimals: number, label: string): bigi
 // `POST /:id/resolve/confirm` (or the indexer sees the resolved event).
 disputesRouter.post("/:id/resolve", requireAuth, idempotency(), validate(resolveSchema), async (req, res, next) => {
   try {
-    const { clientShare, freelancerShare } = req.body as z.infer<typeof resolveSchema>;
+    const { clientShare, freelancerShare, rationale } = req.body as z.infer<typeof resolveSchema>;
     const arbitrator = res.locals.stellarAddress;
 
     // Fail closed: an empty panel grants nobody access.
@@ -1596,6 +1599,7 @@ disputesRouter.post("/:id/resolve", requireAuth, idempotency(), validate(resolve
           freelancerShare: fromBaseUnits(freelancerBase, asset.decimals),
           clientShareBase: clientBase.toString(),
           freelancerShareBase: freelancerBase.toString(),
+          rationale: rationale ?? null,
           status: "PENDING",
         },
       });
@@ -1631,7 +1635,37 @@ export const confirmResolutionSchema = z.object({
   txHash: z.string().trim().min(1).max(128),
 });
 
-// POST /api/disputes/:id/resolve/confirm  (arbitrator only)
+// GET /api/disputes/:id/resolution — immutable resolution decision record (#533)
+disputesRouter.get("/:id/resolution", requireAuth, async (req, res, next) => {
+  try {
+    const dispute = await prisma.dispute.findUnique({
+      where: { id: req.params.id },
+      include: {
+        job: { include: { client: true, freelancer: true } },
+        resolution: true,
+      },
+    });
+    if (!dispute) throw new AppError(404, "Dispute not found");
+
+    const caller = res.locals.stellarAddress;
+    const isParticipant =
+      dispute.job.client?.stellarAddress === caller ||
+      dispute.job.freelancer?.stellarAddress === caller;
+    const isArbitrator = isListed(caller, await getArbitratorPanel());
+    if (!isParticipant && !isArbitrator) {
+      throw new AppError(
+        403,
+        "Access denied: you must be a job participant or configured arbitrator",
+      );
+    }
+    if (!dispute.resolution) {
+      throw new AppError(404, "Dispute resolution record not found");
+    }
+    res.json(dispute.resolution);
+  } catch (err) {
+    next(err);
+  }
+});
 //
 // Finalizes a pending resolution after the `arbitrate` transaction is confirmed
 // on-chain (#513). Verifies the transaction through Soroban RPC and that its
@@ -1755,7 +1789,26 @@ disputesRouter.post(
             }
             throw new AppError(409, "Dispute is no longer open for resolution");
           }
-          return tx.dispute.findUnique({ where: { id: dispute.id } });
+          await recordImmutableDisputeResolution(tx, {
+            disputeId: dispute.id,
+            contractDisputeId: current.onChainId ?? null,
+            txHash,
+            ledger: null,
+            clientShareBase: attempt.clientShareBase,
+            freelancerShareBase: attempt.freelancerShareBase,
+            clientShare: attempt.clientShare,
+            freelancerShare: attempt.freelancerShare,
+            priorReleasedBase: current.priorReleasedBaseUnits?.toString() ?? "0",
+            resolvedByAddress: attempt.requestedByAddress,
+            approvers: current.approvedBy ?? [],
+            approvalThreshold: current.approvalThreshold ?? null,
+            rationale: attempt.rationale ?? null,
+            resolvedAt: verification.confirmedAt,
+          });
+          return tx.dispute.findUnique({
+            where: { id: dispute.id },
+            include: { resolution: true },
+          });
         });
         res.json(updated);
       } catch (err) {

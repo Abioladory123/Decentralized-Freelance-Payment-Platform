@@ -19,6 +19,8 @@
 const STATUS_CLASS: Record<string, string> = {
   created: "badge badge-created",
   funded: "badge badge-funded",
+  submitted: "badge badge-funded",
+  revision_requested: "badge badge-disputed",
   active: "badge badge-active",
   completed: "badge badge-completed",
   disputed: "badge badge-disputed",

@@ -51,13 +51,26 @@ milestonesRouter.post(
         callerAddress: res.locals.stellarAddress,
         input: req.body as ReplaceDeliverableInput,
       });
-
-      res.status(201).json(deliverable);
+      res.json(result);
     } catch (err) {
       next(err);
     }
   },
 );
+
+// GET /api/milestones/:id/change-requests
+milestonesRouter.get("/:id/change-requests", requireAuth, async (req, res, next) => {
+  try {
+    const items = await listMilestoneChangeRequests({
+      target: { kind: "byId", milestoneId: req.params.id },
+      callerAddress: res.locals.stellarAddress,
+      arbitratorPanel: await getArbitratorPanel(),
+    });
+    res.json(items);
+  } catch (err) {
+    next(err);
+  }
+});
 
 // GET /api/milestones/:id/deliverables
 milestonesRouter.get("/:id/deliverables", requireAuth, async (req, res, next) => {

@@ -57,6 +57,7 @@
 import type { Prisma, PrismaClient } from "@prisma/client";
 import { SorobanRpc, xdr } from "@stellar/stellar-sdk";
 import type { DisputeStatus, JobStatus, MilestoneStatus, NotificationType } from "@prisma/client";
+import { recordImmutableDisputeResolution } from "./lib/disputeResolution";
 import { config } from "./config";
 import { prisma } from "./db";
 import { checkConfiguredContractIds, type ContractIdName } from "./lib/contractFreshness";
@@ -1653,6 +1654,28 @@ export async function handleResolved(
     where: { job: { escrowId } },
     data: disputeData as any,
   });
+
+  if (existingDispute?.id && hasShares) {
+    const approvers = Array.isArray(existingDispute.approvals)
+      ? existingDispute.approvals.map((a: { arbitrator: string }) => a.arbitrator)
+      : (existingDispute.approvedBy ?? []);
+    await recordImmutableDisputeResolution(store as any, {
+      disputeId: existingDispute.id,
+      contractDisputeId: existingDispute.onChainId ?? null,
+      txHash: event?.txHash ?? existingDispute.resolvedTxHash ?? null,
+      eventId: event?.id ?? null,
+      ledger: event?.ledger ?? null,
+      clientShareBase: clientBase!.toString(),
+      freelancerShareBase: freelancerBase!.toString(),
+      clientShare: formatAmount(clientBase!, decimals),
+      freelancerShare: formatAmount(freelancerBase!, decimals),
+      priorReleasedBase: priorReleasedBase.toString(),
+      resolvedByAddress: existingDispute.resolvedByAddress ?? null,
+      approvers,
+      approvalThreshold: existingDispute.approvalThreshold ?? null,
+      resolvedAt,
+    });
+  }
 
   if (job) {
     for (const milestone of milestones) {

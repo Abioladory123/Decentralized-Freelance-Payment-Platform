@@ -66,6 +66,9 @@ import {
   fetchJob,
   linkDisputeId,
   requestDisputeResolve,
+  requestMilestoneChanges,
+  resubmitMilestone,
+  submitMilestone,
   submitRating as recordRating,
   uploadJobMilestoneDeliverable,
   replaceJobMilestoneDeliverable,
@@ -1031,6 +1034,67 @@ export default function JobDetail() {
       return;
     }
     setSelectedFile(file);
+  }
+
+  async function handleSubmitMilestone(milestoneId: string) {
+    if (!publicKey) return;
+    setMilestoneActionError(null);
+    setMilestoneActionBusy(true);
+    try {
+      const token = await authenticate(publicKey, signMessage);
+      await submitMilestone(milestoneId, token);
+      if (offChainJob?.id) await loadJobDeliverables(offChainJob.id);
+    } catch (err) {
+      setMilestoneActionError(
+        err instanceof Error ? err.message : "Failed to submit milestone",
+      );
+    } finally {
+      setMilestoneActionBusy(false);
+    }
+  }
+
+  async function handleRequestChanges(e: React.FormEvent, milestoneId: string) {
+    e.preventDefault();
+    if (!publicKey || !changeRequestReason.trim()) return;
+    setMilestoneActionError(null);
+    setMilestoneActionBusy(true);
+    try {
+      const token = await authenticate(publicKey, signMessage);
+      await requestMilestoneChanges(milestoneId, token, {
+        reason: changeRequestReason.trim(),
+      });
+      setChangeRequestIndex(null);
+      setChangeRequestReason("");
+      if (offChainJob?.id) await loadJobDeliverables(offChainJob.id);
+    } catch (err) {
+      setMilestoneActionError(
+        err instanceof Error ? err.message : "Failed to request changes",
+      );
+    } finally {
+      setMilestoneActionBusy(false);
+    }
+  }
+
+  async function handleResubmitMilestone(e: React.FormEvent, milestoneId: string) {
+    e.preventDefault();
+    if (!publicKey) return;
+    setMilestoneActionError(null);
+    setMilestoneActionBusy(true);
+    try {
+      const token = await authenticate(publicKey, signMessage);
+      await resubmitMilestone(milestoneId, token, {
+        note: resubmitNote.trim() || undefined,
+      });
+      setResubmitIndex(null);
+      setResubmitNote("");
+      if (offChainJob?.id) await loadJobDeliverables(offChainJob.id);
+    } catch (err) {
+      setMilestoneActionError(
+        err instanceof Error ? err.message : "Failed to resubmit milestone",
+      );
+    } finally {
+      setMilestoneActionBusy(false);
+    }
   }
 
   async function handleUploadDeliverable(e: React.FormEvent, milestoneIndex: number) {
@@ -2084,6 +2148,47 @@ export default function JobDetail() {
                                     {count} recorded approval
                                     {count === 1 ? "" : "s"} for the active panel.
                                   </p>
+                                )}
+
+                                {disputeSummary?.resolution && (
+                                  <div
+                                    className="resolution-decision-card"
+                                    style={{
+                                      marginTop: "0.5rem",
+                                      padding: "0.75rem",
+                                      border: "1px solid var(--border)",
+                                      borderRadius: "var(--radius)",
+                                    }}
+                                  >
+                                    <h5>Immutable Resolution Decision</h5>
+                                    <p>
+                                      Client share:{" "}
+                                      <strong>
+                                        {disputeSummary.resolution.clientShare} {symbol}
+                                      </strong>{" "}
+                                      ({disputeSummary.resolution.clientShareBase} base units) ·
+                                      Freelancer share:{" "}
+                                      <strong>
+                                        {disputeSummary.resolution.freelancerShare} {symbol}
+                                      </strong>{" "}
+                                      ({disputeSummary.resolution.freelancerShareBase} base units)
+                                    </p>
+                                    {disputeSummary.resolution.rationale && (
+                                      <p>
+                                        <strong>Rationale:</strong>{" "}
+                                        {disputeSummary.resolution.rationale}
+                                      </p>
+                                    )}
+                                    <p className="muted" style={{ fontSize: "0.85rem" }}>
+                                      Resolved {formatDateTime(disputeSummary.resolution.resolvedAt)}
+                                      {disputeSummary.resolution.txHash
+                                        ? ` · tx ${disputeSummary.resolution.txHash.slice(0, 12)}…`
+                                        : ""}
+                                      {disputeSummary.resolution.evidenceSnapshot
+                                        ? ` · ${disputeSummary.resolution.evidenceSnapshot.length} evidence item(s) snapshotted`
+                                        : ""}
+                                    </p>
+                                  </div>
                                 )}
 
                                 {approvalsData && approvalsData.approvals.length > 0 && (

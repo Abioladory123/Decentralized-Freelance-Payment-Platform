@@ -16,6 +16,12 @@ const h = vi.hoisted(() => ({
   milestone: {
     findUnique: vi.fn(),
     findFirst: vi.fn(),
+    update: vi.fn(),
+  },
+  milestoneChangeRequest: {
+    create: vi.fn(),
+    updateMany: vi.fn(),
+    findMany: vi.fn(),
   },
   job: {
     findUnique: vi.fn(),
@@ -31,11 +37,15 @@ const h = vi.hoisted(() => ({
     findMany: vi.fn(),
     updateMany: vi.fn(),
   },
+  notification: {
+    create: vi.fn(),
+  },
 }));
 
-vi.mock("../db", () => ({
-  prisma: {
+vi.mock("../db", () => {
+  const db = {
     milestone: h.milestone,
+    milestoneChangeRequest: h.milestoneChangeRequest,
     job: h.job,
     user: h.user,
     deliverable: h.deliverable,
@@ -77,6 +87,18 @@ afterAll(async () => {
 beforeEach(() => {
   h.milestone.findUnique.mockReset();
   h.milestone.findFirst.mockReset();
+  h.milestone.update.mockReset();
+  h.milestone.update.mockImplementation(({ where, data }: any) =>
+    Promise.resolve({ id: where.id, ...data }),
+  );
+  h.milestoneChangeRequest.create.mockReset();
+  h.milestoneChangeRequest.create.mockImplementation(({ data }: any) =>
+    Promise.resolve({ id: "cr_1", createdAt: new Date(), updatedAt: new Date(), ...data }),
+  );
+  h.milestoneChangeRequest.updateMany.mockReset();
+  h.milestoneChangeRequest.updateMany.mockResolvedValue({ count: 1 });
+  h.milestoneChangeRequest.findMany.mockReset();
+  h.milestoneChangeRequest.findMany.mockResolvedValue([]);
   h.job.findUnique.mockReset();
   h.user.findUnique.mockReset();
   h.user.upsert.mockReset();

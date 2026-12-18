@@ -46,6 +46,7 @@ async function validateTokenPayload(payload: {
     where: { stellarAddress: payload.sub },
     select: {
       id: true,
+      erasedAt: true,
       sessions: {
         select: { tokenVersion: true, expiresAt: true },
       },
@@ -54,6 +55,9 @@ async function validateTokenPayload(payload: {
 
   if (!user) {
     throw new AppError(401, "User not found");
+  }
+  if (user.erasedAt) {
+    throw new AppError(401, "Token has been revoked");
   }
 
   const now = Date.now();

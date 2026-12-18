@@ -427,6 +427,19 @@ export interface DeliverableApi {
   };
 }
 
+export interface MilestoneChangeRequestApi {
+  id: string;
+  milestoneId: string;
+  requestedById: string;
+  reason: string;
+  deliverableId?: string | null;
+  status: "OPEN" | "RESUBMITTED" | "RESOLVED" | "CANCELLED";
+  resubmissionNote?: string | null;
+  resubmittedDeliverableId?: string | null;
+  resubmittedAt?: string | null;
+  createdAt: string;
+}
+
 export interface JobMilestoneApi {
   id?: string;
   index?: number;
@@ -434,6 +447,9 @@ export interface JobMilestoneApi {
   description?: string | null;
   status: string;
   deadline?: string | null;
+  submittedAt?: string | null;
+  submitTxHash?: string | null;
+  revisionRequestedAt?: string | null;
   releasedAt?: string | null;
   /** Amount released so far for partial releases (issue #175). */
   releasedAmount?: string | number;
@@ -447,6 +463,8 @@ export interface JobMilestoneApi {
   milestoneReleases?: Array<{ action: string; amountBaseUnits: string | number }>;
   /** Deliverable files a freelancer attached (issue #65). */
   deliverables?: DeliverableApi[];
+  /** Change requests recorded by the client (issue #532). */
+  changeRequests?: MilestoneChangeRequestApi[];
 }
 
 export interface JobApi {
@@ -480,6 +498,30 @@ export interface JobApi {
   disputes?: JobDisputeSummaryApi[];
 }
 
+export interface DisputeResolutionApi {
+  id: string;
+  disputeId: string;
+  contractDisputeId?: string | number | null;
+  txHash?: string | null;
+  ledger?: number | null;
+  clientShareBase: string;
+  freelancerShareBase: string;
+  clientShare: string | number;
+  freelancerShare: string | number;
+  priorReleasedBase: string;
+  resolvedByAddress?: string | null;
+  approvers: string[];
+  approvalThreshold?: number | null;
+  rationale?: string | null;
+  evidenceSnapshot?: Array<{
+    id: string;
+    fileName?: string | null;
+    note?: string | null;
+    checksum?: string | null;
+  }> | null;
+  resolvedAt: string;
+}
+
 /** The dispute fields `GET /api/jobs/:id` exposes on a job. */
 export interface JobDisputeSummaryApi {
   id: string;
@@ -492,6 +534,7 @@ export interface JobDisputeSummaryApi {
   priorReleasedBaseUnits?: string | null;
   reason: string;
   createdAt?: string;
+  resolution?: DisputeResolutionApi | null;
 }
 
 /** Pagination metadata returned alongside a page of jobs. */
@@ -1198,6 +1241,91 @@ export async function linkDisputeId(
   );
   if (!res.ok) throw await parseApiError(res, `Could not record the dispute id (HTTP ${res.status})`);
   return (await res.json()) as DisputeApi;
+}
+
+export async function submitMilestone(
+  milestoneId: string,
+  token: string,
+  input: { submitTxHash?: string; note?: string } = {},
+): Promise<JobMilestoneApi> {
+  const res = await apiFetchWithAuth(
+    undefined,
+    `${API_BASE_URL}/api/milestones/${encodeURIComponent(milestoneId)}/submit`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(input),
+    },
+    token,
+  );
+  if (!res.ok) throw await parseApiError(res, `Could not submit milestone (HTTP ${res.status})`);
+  return (await res.json()) as JobMilestoneApi;
+}
+
+export async function requestMilestoneChanges(
+  milestoneId: string,
+  token: string,
+  input: { reason: string; deliverableId?: string },
+): Promise<{ changeRequest: MilestoneChangeRequestApi; milestone: JobMilestoneApi }> {
+  const res = await apiFetchWithAuth(
+    undefined,
+    `${API_BASE_URL}/api/milestones/${encodeURIComponent(milestoneId)}/change-requests`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(input),
+    },
+    token,
+  );
+  if (!res.ok) throw await parseApiError(res, `Could not request changes (HTTP ${res.status})`);
+  return (await res.json()) as {
+    changeRequest: MilestoneChangeRequestApi;
+    milestone: JobMilestoneApi;
+  };
+}
+
+export async function resubmitMilestone(
+  milestoneId: string,
+  token: string,
+  input: { note?: string; deliverableId?: string },
+): Promise<{ milestone: JobMilestoneApi }> {
+  const res = await apiFetchWithAuth(
+    undefined,
+    `${API_BASE_URL}/api/milestones/${encodeURIComponent(milestoneId)}/resubmit`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(input),
+    },
+    token,
+  );
+  if (!res.ok) throw await parseApiError(res, `Could not resubmit milestone (HTTP ${res.status})`);
+  return (await res.json()) as { milestone: JobMilestoneApi };
+}
+
+export async function getDisputeResolution(
+  disputeId: string,
+  token: string,
+): Promise<DisputeResolutionApi> {
+  const res = await apiFetchWithAuth(
+    undefined,
+    `${API_BASE_URL}/api/disputes/${encodeURIComponent(disputeId)}/resolution`,
+    {
+      headers: { Authorization: `Bearer ${token}` },
+    },
+    token,
+  );
+  if (!res.ok) throw await parseApiError(res, `Could not load dispute resolution (HTTP ${res.status})`);
+  return (await res.json()) as DisputeResolutionApi;
 }
 
 export interface ResolveDisputeInput {

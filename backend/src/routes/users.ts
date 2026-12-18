@@ -101,11 +101,12 @@ usersRouter.post("/auth", idempotency(), validate(authSchema), async (req, res, 
       throw new AppError(401, "Signature verification failed");
     }
 
-    // Upsert user
+    // Upsert user. If the account was previously erased, clear `erasedAt` on
+    // fresh wallet-signed login while keeping email/emailVerifiedAt/PII null.
     const user = await prisma.user.upsert({
       where: { stellarAddress: address },
       create: { stellarAddress: address },
-      update: {},
+      update: { erasedAt: null },
     });
     // A first login adds a row the public directory lists.
     invalidateFreelancerDirectory();
@@ -564,69 +565,121 @@ usersRouter.get("/me/export", requireAuth, async (_req, res, next) => {
   }
 });
 
-// DELETE /api/users/me — GDPR / CCPA account erasure (Issue #310)
+// DELETE /api/users/me — GDPR / CCPA account erasure (Issue #310, #538)
 usersRouter.delete("/me", requireAuth, async (_req, res, next) => {
   try {
     const user = await prisma.user.findUnique({
       where: { stellarAddress: res.locals.stellarAddress },
-      select: { id: true, stellarAddress: true },
+      select: { id: true, stellarAddress: true, erasedAt: true },
     });
     if (!user) throw new AppError(404, "User not found");
 
-    // 1. Redact personal identifiable information on User record
-    await prisma.user.update({
-      where: { id: user.id },
-      data: {
-        displayName: null,
-        email: null,
-        bio: null,
-        notifyOnDispute: false,
-        notifyOnRelease: false,
-        notifyOnRefund: false,
-        notifyOnProposal: false,
-        notifyOnAssignment: false,
-      },
+    const now = new Date();
+    const retentionExceptions = [
+      "Retained on-chain/escrow-linked job, milestone, and dispute records for financial and legal audit compliance.",
+      "Retained numeric rating scores without comments for on-chain reputation consistency.",
+      "Retained dispute evidence on non-PENDING disputes for arbitration integrity.",
+    ];
+
+    await prisma.$transaction(async (tx) => {
+      // 1. Redact personal identifiable information & verification state on User record
+      await tx.user.update({
+        where: { id: user.id },
+        data: {
+          displayName: null,
+          email: null,
+          emailVerifiedAt: null,
+          bio: null,
+          erasedAt: user.erasedAt ?? now,
+          notifyOnDispute: false,
+          notifyOnRelease: false,
+          notifyOnRefund: false,
+          notifyOnProposal: false,
+          notifyOnAssignment: false,
+        },
+      });
+
+      // 2. Delete credentials, verification tokens, webhooks, bookmarks, and notifications
+      await tx.emailVerificationToken.deleteMany({ where: { userId: user.id } });
+      await tx.authNonce.deleteMany({ where: { address: user.stellarAddress } });
+      await tx.webhookSubscription.deleteMany({ where: { userId: user.id } });
+      await tx.savedJob.deleteMany({ where: { userId: user.id } });
+      await tx.notification.deleteMany({ where: { userId: user.id } });
+
+      // 3. Revoke every previously issued JWT permanently (#486, #538).
+      await tx.userSession.updateMany({
+        where: { userId: user.id },
+        data: { tokenVersion: { increment: 1 }, expiresAt: new Date(0) },
+      });
+
+      // 4. Clean up unassociated off-chain draft jobs (never funded and no assigned freelancer)
+      const draftJobs = await tx.job.findMany({
+        where: {
+          clientId: user.id,
+          escrowId: null,
+          freelancerId: null,
+          status: "CREATED",
+        },
+        select: { id: true },
+      });
+      if (draftJobs.length > 0) {
+        const draftIds = draftJobs.map((j) => j.id);
+        await tx.deliverable.deleteMany({ where: { milestone: { jobId: { in: draftIds } } } });
+        await tx.milestoneChangeRequest.deleteMany({
+          where: { milestone: { jobId: { in: draftIds } } },
+        });
+        await tx.milestone.deleteMany({ where: { jobId: { in: draftIds } } });
+        await tx.proposal.deleteMany({ where: { jobId: { in: draftIds } } });
+        await tx.message.deleteMany({ where: { jobId: { in: draftIds } } });
+        await tx.job.deleteMany({ where: { id: { in: draftIds } } });
+      }
+
+      // 5. Erase or anonymize remaining user-authored content on retained jobs
+      await tx.proposal.deleteMany({
+        where: { freelancerId: user.id, status: { not: "ACCEPTED" } },
+      });
+      await tx.proposal.updateMany({
+        where: { freelancerId: user.id, status: "ACCEPTED" },
+        data: { coverLetter: null },
+      });
+      await tx.message.updateMany({
+        where: { senderId: user.id },
+        data: { body: "[erased by user]" },
+      });
+      await tx.deliverable.updateMany({
+        where: { uploadedById: user.id },
+        data: { description: null },
+      });
+      await tx.rating.updateMany({
+        where: { raterId: user.id },
+        data: { comment: null },
+      });
+      await tx.disputeEvidence.deleteMany({
+        where: {
+          authorId: user.id,
+          dispute: { status: "PENDING" },
+        },
+      });
+
+      // 6. Persist non-PII erasure audit record
+      await tx.accountErasureAudit.create({
+        data: {
+          userId: user.id,
+          erasedAt: now,
+          summary: {
+            draftJobsDeleted: draftJobs.length,
+            retentionExceptions,
+          },
+        },
+      });
     });
-
-    // 2. Delete personal unassociated off-chain drafts and user alerts
-    await prisma.savedJob.deleteMany({ where: { userId: user.id } });
-    await prisma.notification.deleteMany({ where: { userId: user.id } });
-
-    // Revoke every previously issued JWT permanently (issue #486). Session rows
-    // are kept (not deleted) with their versions bumped so that any token issued
-    // before erasure carries a lower version and is rejected, and a later login
-    // continues from the highest version rather than reusing a revoked one.
-    await prisma.userSession.updateMany({
-      where: { userId: user.id },
-      data: { tokenVersion: { increment: 1 }, expiresAt: new Date(0) },
-    });
-
-    // Clean up unassociated off-chain draft jobs (never funded and no assigned freelancer)
-    const draftJobs = await prisma.job.findMany({
-      where: {
-        clientId: user.id,
-        escrowId: null,
-        freelancerId: null,
-        status: "CREATED",
-      },
-      select: { id: true },
-    });
-    if (draftJobs.length > 0) {
-      const draftIds = draftJobs.map((j) => j.id);
-      await prisma.milestone.deleteMany({ where: { jobId: { in: draftIds } } });
-      await prisma.proposal.deleteMany({ where: { jobId: { in: draftIds } } });
-      await prisma.job.deleteMany({ where: { id: { in: draftIds } } });
-    }
-
-    // Audit logging for account erasure
-    console.info(
-      `[audit] GDPR account erasure executed for user ${user.stellarAddress} (${user.id}) at ${new Date().toISOString()}`,
-    );
 
     res.json({
       message: "Account data erased and personal details redacted successfully",
       stellarAddress: user.stellarAddress,
       redacted: true,
+      erasedAt: now.toISOString(),
+      retentionExceptions,
     });
   } catch (err) {
     next(err);

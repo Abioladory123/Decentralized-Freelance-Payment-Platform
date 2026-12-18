@@ -389,6 +389,9 @@ jobsRouter.get("/:id", optionalAuth, async (req, res, next) => {
               },
               orderBy: [{ version: "desc" }, { createdAt: "desc" }],
             },
+            changeRequests: {
+              orderBy: { createdAt: "desc" },
+            },
           },
           orderBy: { index: "asc" },
         },
@@ -718,6 +721,22 @@ jobsRouter.post(
     }
   },
 );
+
+// GET /api/jobs/:jobId/milestones/:index/change-requests
+jobsRouter.get("/:jobId/milestones/:index/change-requests", requireAuth, async (req, res, next) => {
+  try {
+    const milestoneIndex = parseInt(req.params.index, 10);
+    if (isNaN(milestoneIndex)) throw new AppError(400, "Invalid milestone index");
+    const items = await listMilestoneChangeRequests({
+      target: { kind: "byJobIndex", jobId: req.params.jobId, index: milestoneIndex },
+      callerAddress: res.locals.stellarAddress,
+      arbitratorPanel: await getArbitratorPanel(),
+    });
+    res.json(items);
+  } catch (err) {
+    next(err);
+  }
+});
 
 // GET /api/jobs/:jobId/milestones/:index/deliverables
 //

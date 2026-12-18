@@ -27,12 +27,16 @@ model User {
   notifyOnRefund     Boolean   @default(false)
   notifyOnProposal   Boolean   @default(false)
   notifyOnAssignment Boolean   @default(false)
+  /// Timestamp when the account was erased via DELETE /api/users/me (#538).
+  /// Non-null values cause verifyAuthToken to reject all pre-erasure JWTs.
+  erasedAt           DateTime?
   createdAt          DateTime  @default(now())
 
   jobsAsClient            Job[]                    @relation("ClientJobs")
   jobsAsFreelancer        Job[]                    @relation("FreelancerJobs")
   proposals               Proposal[]               @relation("FreelancerProposals")
   uploadedDeliverables    Deliverable[]            @relation("UploadedDeliverables")
+  changeRequestsCreated   MilestoneChangeRequest[] @relation("ChangeRequestsCreated")
   ratingsGiven            Rating[]                 @relation("RatingsGiven")
   ratingsReceived         Rating[]                 @relation("RatingsReceived")
   disputeEvidence         DisputeEvidence[]        @relation("DisputeEvidenceAuthor")
@@ -159,6 +163,12 @@ model Milestone {
   isStale                     Boolean         @default(false)
   status                      MilestoneStatus @default(PENDING)
   deadline                    DateTime?
+  /// Timestamp when the freelancer first/latest submitted work for review (#531).
+  submittedAt                 DateTime?
+  /// Optional transaction hash if submission was also recorded on-chain (#531).
+  submitTxHash                String?
+  /// Timestamp when the client last requested revisions on this milestone (#532).
+  revisionRequestedAt         DateTime?
   releasedAt                  DateTime?
   /// Amount released so far, in the same human units as `amount`.
   ///
@@ -183,8 +193,9 @@ model Milestone {
   /// idempotent even when the caller does not provide event metadata (#502).
   releaseEventIds             String[]        @default([])
 
-  deliverables Deliverable[]
-  releases     MilestoneRelease[]
+  deliverables   Deliverable[]
+  changeRequests MilestoneChangeRequest[]
+  releases       MilestoneRelease[]
   /// Pending on-chain milestone updates targeting this milestone (#497).
   pendingUpdates MilestoneUpdate[]
 
@@ -252,10 +263,40 @@ model MilestoneRelease {
 
 enum MilestoneStatus {
   PENDING
+  /// Freelancer submitted deliverable(s); awaiting client review (#531).
+  SUBMITTED
+  /// Client requested changes; awaiting freelancer resubmission (#532).
+  REVISION_REQUESTED
   RELEASED
   /// Outstanding funds were returned to the client by a terminal escrow
   /// refund (expiry or dispute-timeout reclaim) rather than paid out (#485).
   REFUNDED
+}
+
+enum ChangeRequestStatus {
+  OPEN
+  RESUBMITTED
+  RESOLVED
+  CANCELLED
+}
+
+model MilestoneChangeRequest {
+  id                       String              @id @default(cuid())
+  milestoneId              String
+  milestone                Milestone           @relation(fields: [milestoneId], references: [id], onDelete: Cascade)
+  requestedById            String
+  requestedBy              User                @relation("ChangeRequestsCreated", fields: [requestedById], references: [id])
+  reason                   String
+  deliverableId            String?
+  status                   ChangeRequestStatus @default(OPEN)
+  resubmissionNote         String?
+  resubmittedDeliverableId String?
+  resubmittedAt            DateTime?
+  createdAt                DateTime            @default(now())
+  updatedAt                DateTime            @updatedAt
+
+  @@index([milestoneId, createdAt])
+  @@index([milestoneId, status])
 }
 
 // ---------------------------------------------------------------------------
@@ -333,6 +374,8 @@ model Dispute {
 
   /// Resolution attempts (pending/confirmed/failed/rejected) for this dispute (#513).
   resolutionAttempts DisputeResolutionAttempt[]
+  /// Immutable decision record persisted once resolution is confirmed (#533).
+  resolution         DisputeResolution?
 
   // No @@index([jobId]): GET /api/jobs/:id `include: { disputes: true }` and the
   // indexer's `dispute.updateMany({ where: { job: { escrowId } } })` both read by
@@ -351,6 +394,7 @@ model DisputeResolutionAttempt {
   freelancerShare     Decimal                 @db.Decimal(36, 18)
   clientShareBase     String
   freelancerShareBase String
+  rationale           String?
   status              ResolutionAttemptStatus @default(PENDING)
   txHash              String?                 @unique
   failureReason       String?
@@ -360,6 +404,44 @@ model DisputeResolutionAttempt {
 
   @@index([disputeId, status])
   @@index([disputeId, createdAt])
+}
+
+/// Immutable, append-only dispute resolution decision record (#533).
+/// Created once when a resolution is confirmed on-chain or indexed from the
+/// Resolved event; never updated or deleted thereafter.
+model DisputeResolution {
+  id                  String   @id @default(cuid())
+  disputeId           String   @unique
+  dispute             Dispute  @relation(fields: [disputeId], references: [id], onDelete: Cascade)
+  contractDisputeId   BigInt?
+  txHash              String?  @unique
+  eventId             String?  @unique
+  ledger              Int?
+  clientShareBase     String
+  freelancerShareBase String
+  clientShare         Decimal  @db.Decimal(36, 18)
+  freelancerShare     Decimal  @db.Decimal(36, 18)
+  priorReleasedBase   String   @default("0")
+  resolvedByAddress   String?
+  approvers           String[] @default([])
+  approvalThreshold   Int?
+  rationale           String?
+  evidenceSnapshot    Json?
+  resolvedAt          DateTime
+  createdAt           DateTime @default(now())
+
+  @@index([contractDisputeId])
+}
+
+/// Non-PII audit trail for GDPR / CCPA account erasures (#538).
+model AccountErasureAudit {
+  id        String   @id @default(cuid())
+  userId    String
+  erasedAt  DateTime @default(now())
+  summary   Json
+
+  @@index([userId])
+  @@index([erasedAt])
 }
 
 enum ResolutionAttemptStatus {
@@ -808,6 +890,8 @@ enum NotificationType {
   RELEASED
   DISPUTED
   RESOLVED
+  SUBMITTED
+  REVISION_REQUESTED
 }
 
 // ---------------------------------------------------------------------------
