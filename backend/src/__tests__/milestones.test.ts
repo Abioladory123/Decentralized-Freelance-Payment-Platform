@@ -49,9 +49,11 @@ vi.mock("../db", () => {
     job: h.job,
     user: h.user,
     deliverable: h.deliverable,
+    notification: h.notification,
     $transaction: async <T>(fn: (tx: typeof h) => Promise<T>) => fn(h),
-  },
-}));
+  };
+  return { prisma: db };
+});
 
 let server: Server;
 let baseUrl: string;

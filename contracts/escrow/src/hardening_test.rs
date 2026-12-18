@@ -31,9 +31,9 @@ fn setup() -> Fx {
         .register_stellar_asset_contract_v2(Address::generate(&env))
         .address();
     StellarAssetClient::new(&env, &token).mint(&client, &10_000);
-    let escrow = env.register(EscrowContract, ());
-    EscrowContractClient::new(&env, &escrow)
-        .init(&Address::generate(&env), &Address::generate(&env));
+    let admin = Address::generate(&env);
+    let escrow = env.register(EscrowContract, (&admin,));
+    EscrowContractClient::new(&env, &escrow).init(&admin, &Address::generate(&env));
     Fx {
         env,
         escrow,

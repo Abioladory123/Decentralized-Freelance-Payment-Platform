@@ -17,6 +17,7 @@ vi.mock("../config", () => ({
   config: {
     JWT_SECRET: h.secret,
     INDEXER_ADMIN_ADDRESSES: h.admin,
+    SOROBAN_RPC_URL: "https://soroban-testnet.stellar.org",
   },
 }));
 

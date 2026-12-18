@@ -357,7 +357,7 @@ describe("purgeExpiredDisputeEvidence (#534)", () => {
           .map((r) => ({ id: r.id }));
       }),
       updateMany: vi.fn(async ({ where, data }) => {
-        const ids = where.id.in as string[];
+        const ids = (where.id as { in: string[] }).in;
         let count = 0;
         for (const r of rows) {
           if (ids.includes(r.id) && r.purgedAt === null) {

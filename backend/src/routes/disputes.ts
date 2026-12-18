@@ -1016,8 +1016,8 @@ disputesRouter.post(
         disputeId: dispute.id,
         evidenceId: created.evidence.id,
         actorAddress: addr,
-        contentHash: digest.contentHash,
-        contentBytes: digest.contentBytes,
+        contentHash: file.checksum,
+        contentBytes: file.bytes,
       });
 
       res.status(201).json({

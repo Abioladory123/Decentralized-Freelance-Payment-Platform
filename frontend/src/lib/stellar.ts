@@ -57,7 +57,6 @@ export const horizonUrl = import.meta.env.VITE_HORIZON_URL || baseNetworkConfig.
 const EXPLORER_HOST: Record<NetworkName, string> = {
   testnet: "https://stellar.expert/explorer/testnet",
   mainnet: "https://stellar.expert/explorer/public",
-  standalone: "http://localhost:8000",
 };
 
 /** Link to a transaction on stellar.expert for the active network. */

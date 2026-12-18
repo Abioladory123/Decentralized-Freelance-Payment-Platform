@@ -11,6 +11,13 @@ import { prisma } from "../db";
 import { AppError } from "../middleware/errorHandler";
 import { isListed } from "./access";
 import { getArbitratorPanel } from "./arbitratorPanel";
+import {
+  MAX_DELIVERABLE_BYTES,
+  buildContentAddressedKey,
+  getBlobStorage,
+  parseInlineDataUrl,
+  toBlobUri,
+} from "./blobStorage";
 
 export interface DeliverableInput {
   fileName: string;
@@ -162,29 +169,55 @@ export async function createMilestoneDeliverable(params: {
   assertDeliverableUploadAllowed(job, milestone, callerAddress, now);
   const uploaderId = await resolveUploaderId(job, callerAddress);
 
-  return prisma.$transaction(async (tx) => {
-    const latest = await tx.deliverable.findFirst({
-      where: { milestoneId: milestone.id },
-      orderBy: { version: "desc" },
-      select: { version: true },
-    });
-    const nextVersion = (latest?.version ?? 0) + 1;
+  const inline = parseInlineDataUrl(input.fileUrl);
+  if (inline && inline.buffer.length > MAX_DELIVERABLE_BYTES) {
+    throw new AppError(413, "Deliverable attachment exceeds size limit");
+  }
 
-    return tx.deliverable.create({
-      data: {
-        milestoneId: milestone.id,
-        version: nextVersion,
-        status: "CURRENT",
-        fileName: input.fileName,
-        fileUrl: input.fileUrl,
-        fileSize: input.fileSize,
-        fileType: input.fileType,
-        description: input.description,
-        uploadedById: uploaderId,
-      },
-      include: DELIVERABLE_INCLUDE,
+  let storedBlobKey: string | null = null;
+  let persistedFileUrl = input.fileUrl;
+  let persistedFileSize = input.fileSize;
+  let persistedFileType = input.fileType;
+  if (inline) {
+    const contentType = input.fileType ?? inline.contentType;
+    const { key } = buildContentAddressedKey(`deliverables/${milestone.id}`, inline.buffer);
+    const stored = await getBlobStorage().put(key, inline.buffer, contentType);
+    storedBlobKey = stored.key;
+    persistedFileUrl = toBlobUri(stored.key);
+    persistedFileSize = input.fileSize ?? inline.buffer.length;
+    persistedFileType = contentType;
+  }
+
+  try {
+    return await prisma.$transaction(async (tx) => {
+      const latest = await tx.deliverable.findFirst({
+        where: { milestoneId: milestone.id },
+        orderBy: { version: "desc" },
+        select: { version: true },
+      });
+      const nextVersion = (latest?.version ?? 0) + 1;
+
+      return tx.deliverable.create({
+        data: {
+          milestoneId: milestone.id,
+          version: nextVersion,
+          status: "CURRENT",
+          fileName: input.fileName,
+          fileUrl: persistedFileUrl,
+          fileSize: persistedFileSize,
+          fileType: persistedFileType,
+          description: input.description,
+          uploadedById: uploaderId,
+        },
+        include: DELIVERABLE_INCLUDE,
+      });
     });
-  });
+  } catch (err) {
+    if (storedBlobKey) {
+      await getBlobStorage().delete(storedBlobKey).catch(() => {});
+    }
+    throw err;
+  }
 }
 
 export async function replaceMilestoneDeliverable(params: {

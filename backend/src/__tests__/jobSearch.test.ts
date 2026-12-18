@@ -104,7 +104,24 @@ describe("GET /api/jobs status filter and pagination bounds (issue #9)", () => {
     await fetch(`${baseUrl}/api/jobs`);
     const callArgs = h.job.findMany.mock.calls[0][0];
     expect(callArgs.include).toEqual({
-      milestones: true,
+      milestones: {
+        orderBy: { index: "asc" },
+        include: {
+          releases: { select: { amountBaseUnits: true, action: true } },
+        },
+      },
+      disputes: {
+        select: {
+          id: true,
+          onChainId: true,
+          status: true,
+          clientShare: true,
+          freelancerShare: true,
+          clientShareBaseUnits: true,
+          freelancerShareBaseUnits: true,
+          priorReleasedBaseUnits: true,
+        },
+      },
       client: true,
       freelancer: true,
     });

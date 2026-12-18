@@ -200,6 +200,15 @@ export async function createApp() {
   );
   app.use("/api/users/auth", createAuthRateLimiter(authLimit));
 
+  // OpenAPI description + explorer (issue #61, #542). Mounted after helmet
+  // and rate limiting so security and RateLimit-* headers apply.
+  if (docsEnabled) {
+    app.get("/api/docs/openapi.json", (req, res) => {
+      sendCachedJson(req, res, openApiDocument);
+    });
+    app.use("/api/docs", swaggerUi.serve, swaggerUi.setup(openApiDocument));
+  }
+
   const handleHealth = async (req: express.Request, res: express.Response) => {
     const isReadinessProbe = req.path === "/ready";
     const dbOk = await checkDbHealth();

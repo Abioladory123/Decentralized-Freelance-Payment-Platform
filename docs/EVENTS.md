@@ -214,6 +214,9 @@ Data fields are listed in declaration order (map keys are field-name symbols).
 
 | Rust type | topic0 (`Symbol`) | topic1 (`#[topic]`) | data fields | Trigger / state transition |
 |-----------|-------------------|---------------------|-------------|----------------------------|
+| `EscrowContractProposed` | `escrow_contract_proposed` | `admin: Address` | `new_contract: Address`, `effective_at: u64` | `set_escrow_contract`: admin proposes a new trusted escrow contract, starting the rotation timelock. |
+| `EscrowContractUpdated` | `escrow_contract_updated` | `admin: Address` | `old_contract: Address`, `new_contract: Address` | `apply_escrow_contract`: admin activates the proposed escrow contract after the timelock expires. |
+| `EscrowContractCancelled` | `escrow_contract_cancelled` | `admin: Address` | `cancelled_contract: Address` | `cancel_escrow_contract_change`: admin cancels a queued escrow contract rotation. |
 | `Rated` | `rated` | `escrow_id: u64` | `rater: Address`, `ratee: Address`, `score: u32`, `count: u64`, `total_score: u64` | `submit` — client or freelancer rates the counterparty on a `Completed` escrow; records one-time `(escrow_id, rater)` rating and updates the ratee's weighted aggregate. |
 | `CodeUpdated` | `code_updated` | `admin: Address` | `new_wasm_hash: BytesN<32>` | `set_code`: admin upgrades the reputation contract WASM bytecode in place. |
 

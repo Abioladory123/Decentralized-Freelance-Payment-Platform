@@ -47,6 +47,9 @@ const TTL_THRESHOLD: u32 = 30 * DAY_IN_LEDGERS;
 const TTL_EXTEND_TO: u32 = 90 * DAY_IN_LEDGERS;
 /// Default seconds after a dispute is opened before the client can reclaim.
 const DEFAULT_DISPUTE_TIMEOUT_SECONDS: u64 = 7 * 24 * 60 * 60;
+/// Grace period after the dispute deadline before the freelancer can settle a
+/// stalled dispute with `claim_stalled_dispute`.
+pub const STALLED_DISPUTE_GRACE_SECONDS: u64 = 7 * 24 * 60 * 60;
 /// Longest accepted escrow lifetime, measured from creation: 365 days.
 ///
 /// `reclaim_expired` is the client's only way back to the funds without a
@@ -218,6 +221,22 @@ pub struct Resolved {
     pub escrow_id: u64,
     pub client_share: i128,
     pub freelancer_share: i128,
+}
+
+/// A single milestone was settled as part of `resolve` or
+/// `claim_stalled_dispute`.
+///
+/// Emitted once per unreleased milestone before [`Resolved`], reporting how
+/// much had already been released (`released_before`) and the remaining amount
+/// settled by this call (`settled`).
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MilestoneSettled {
+    #[topic]
+    pub escrow_id: u64,
+    pub index: u32,
+    pub released_before: i128,
+    pub settled: i128,
 }
 
 #[contractevent]

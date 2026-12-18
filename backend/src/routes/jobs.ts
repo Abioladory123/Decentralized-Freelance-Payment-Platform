@@ -55,6 +55,9 @@ import { isSkillTag, SKILL_TAGS, SKILL_TAG_SLUGS } from "../lib/tags";
 import { isListed, parseList } from "../lib/access";
 import { sanitizedTextSchema } from "../lib/sanitizeSchema";
 import { notifyProposalSubmitted, notifyJobAssigned } from "../lib/notifications";
+import { listMilestoneChangeRequests } from "../lib/milestoneLifecycle";
+import { getArbitratorPanel } from "../lib/arbitratorPanel";
+import { fromBlobUri, getBlobStorage } from "../lib/blobStorage";
 
 export const jobsRouter = Router();
 
@@ -658,7 +661,17 @@ jobsRouter.post(
         input: req.body as DeliverableInput,
       });
 
-      res.status(201).json(deliverable);
+      const isStoredBlob =
+        typeof deliverable.fileUrl === "string" &&
+        (deliverable.fileUrl.startsWith("blob://") || deliverable.fileUrl.startsWith("data:"));
+      res.status(201).json({
+        ...deliverable,
+        fileUrl: isStoredBlob ? null : deliverable.fileUrl,
+        hasInlineContent: isStoredBlob,
+        contentUrl: isStoredBlob
+          ? `/api/jobs/${encodeURIComponent(job.id)}/milestones/${milestoneIndex}/deliverables/${encodeURIComponent(deliverable.id)}/content`
+          : null,
+      });
     } catch (err) {
       next(err);
     }
@@ -684,38 +697,7 @@ jobsRouter.post(
         callerAddress: res.locals.stellarAddress,
         input: req.body as ReplaceDeliverableInput,
       });
-
-      let deliverable;
-      try {
-        deliverable = await prisma.deliverable.create({
-          data: {
-            milestoneId: milestone.id,
-            fileName,
-            fileUrl: persistedFileUrl,
-            fileSize: persistedFileSize,
-            fileType: persistedFileType,
-            description,
-            uploadedById: user.id,
-          },
-          include: { uploadedBy: true },
-        });
-      } catch (err) {
-        if (storedBlobKey) {
-          await getBlobStorage().delete(storedBlobKey).catch(() => {});
-        }
-        throw err;
-      }
-
-      const isStoredBlob =
-        deliverable.fileUrl.startsWith("blob://") || deliverable.fileUrl.startsWith("data:");
-      res.status(201).json({
-        ...deliverable,
-        fileUrl: isStoredBlob ? null : deliverable.fileUrl,
-        hasInlineContent: isStoredBlob,
-        contentUrl: isStoredBlob
-          ? `/api/jobs/${encodeURIComponent(job.id)}/milestones/${milestoneIndex}/deliverables/${encodeURIComponent(deliverable.id)}/content`
-          : null,
-      });
+      res.status(201).json(deliverable);
     } catch (err) {
       next(err);
     }
@@ -765,7 +747,9 @@ jobsRouter.get("/:jobId/milestones/:index/deliverables", requireAuth, async (req
 
     res.json(
       deliverables.map((d) => {
-        const isStoredBlob = d.fileUrl.startsWith("blob://") || d.fileUrl.startsWith("data:");
+        const isStoredBlob =
+          typeof d.fileUrl === "string" &&
+          (d.fileUrl.startsWith("blob://") || d.fileUrl.startsWith("data:"));
         return {
           ...d,
           fileUrl: isStoredBlob ? null : d.fileUrl,

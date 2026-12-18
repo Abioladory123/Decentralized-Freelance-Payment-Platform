@@ -861,6 +861,75 @@ registry.registerPath({
 });
 
 registry.registerPath({
+  method: "post",
+  path: "/api/jobs/{jobId}/milestones/{index}/deliverables/{deliverableId}/replace",
+  tags: ["Jobs"],
+  summary: "Replace an existing milestone deliverable with a new version",
+  security: auth,
+  request: {
+    params: z.object({ jobId: z.string(), index: z.coerce.number().int(), deliverableId: z.string() }),
+  },
+  responses: {
+    200: json(z.object({ id: z.string() }), "The replacement deliverable"),
+    400: errors[400],
+    401: errors[401],
+    403: errors[403],
+    404: errors[404],
+    409: errors[409],
+  },
+});
+
+registry.registerPath({
+  method: "get",
+  path: "/api/jobs/{jobId}/milestones/{index}/deliverables/{deliverableId}/content",
+  tags: ["Jobs"],
+  summary: "Download stored deliverable content (client, assigned freelancer or arbitrator only)",
+  security: auth,
+  request: {
+    params: z.object({ jobId: z.string(), index: z.coerce.number().int(), deliverableId: z.string() }),
+  },
+  responses: {
+    200: { description: "Binary deliverable content" },
+    401: errors[401],
+    403: errors[403],
+    404: errors[404],
+  },
+});
+
+registry.registerPath({
+  method: "delete",
+  path: "/api/jobs/{jobId}/milestones/{index}/deliverables/{deliverableId}",
+  tags: ["Jobs"],
+  summary: "Delete a milestone deliverable (assigned freelancer only)",
+  security: auth,
+  request: {
+    params: z.object({ jobId: z.string(), index: z.coerce.number().int(), deliverableId: z.string() }),
+  },
+  responses: {
+    200: json(z.object({ deleted: z.boolean(), id: z.string() }), "Deliverable deleted"),
+    400: errors[400],
+    401: errors[401],
+    403: errors[403],
+    404: errors[404],
+  },
+});
+
+registry.registerPath({
+  method: "get",
+  path: "/api/jobs/{jobId}/milestones/{index}/change-requests",
+  tags: ["Jobs"],
+  summary: "List change requests for a milestone",
+  security: auth,
+  request: { params: z.object({ jobId: z.string(), index: z.coerce.number().int() }) },
+  responses: {
+    200: json(z.array(z.object({ id: z.string() })), "Change requests"),
+    401: errors[401],
+    403: errors[403],
+    404: errors[404],
+  },
+});
+
+registry.registerPath({
   method: "put",
   path: "/api/jobs/{id}/assign",
   tags: ["Jobs"],
@@ -1527,6 +1596,49 @@ registry.registerPath({
 });
 
 registry.registerPath({
+  method: "get",
+  path: "/api/disputes/queue",
+  tags: ["Disputes"],
+  summary: "List disputes awaiting arbitrator review",
+  security: auth,
+  responses: {
+    200: json(z.array(dispute), "Queued disputes"),
+    401: errors[401],
+    403: errors[403],
+  },
+});
+
+registry.registerPath({
+  method: "get",
+  path: "/api/disputes/{id}/events",
+  tags: ["Disputes"],
+  summary: "List chain events associated with a dispute",
+  security: auth,
+  request: { params: z.object({ id: z.string() }) },
+  responses: {
+    200: json(z.array(z.object({ id: z.string() })), "Dispute events"),
+    401: errors[401],
+    403: errors[403],
+    404: errors[404],
+  },
+});
+
+registry.registerPath({
+  method: "get",
+  path: "/api/disputes/{id}/resolution",
+  tags: ["Disputes"],
+  summary: "Get the immutable resolution record for a dispute",
+  security: auth,
+  request: { params: z.object({ id: z.string() }) },
+  responses: {
+    200: json(z.object({ id: z.string() }), "Dispute resolution"),
+    401: errors[401],
+    403: errors[403],
+    404: errors[404],
+  },
+});
+
+registry.registerPath({
   method: "post",
   path: "/api/disputes/{id}/resolve/confirm",
   tags: ["Disputes"],
@@ -1560,6 +1672,34 @@ registry.registerPath({
   request: { body: { content: { "application/json": { schema: submitSchema } } } },
   responses: {
     201: json(z.object({ rating, xdr: z.string() }), "The rating row and its unsigned transaction"),
+    400: errors[400],
+    401: errors[401],
+    404: errors[404],
+  },
+});
+
+registry.registerPath({
+  method: "post",
+  path: "/api/reputation/confirm",
+  tags: ["Reputation"],
+  summary: "Confirm a submitted rating transaction on-chain",
+  security: auth,
+  responses: {
+    200: json(rating, "Confirmed rating"),
+    400: errors[400],
+    401: errors[401],
+    404: errors[404],
+  },
+});
+
+registry.registerPath({
+  method: "post",
+  path: "/api/reputation/reject",
+  tags: ["Reputation"],
+  summary: "Mark a pending rating submission as rejected",
+  security: auth,
+  responses: {
+    200: json(rating, "Rejected rating"),
     400: errors[400],
     401: errors[401],
     404: errors[404],

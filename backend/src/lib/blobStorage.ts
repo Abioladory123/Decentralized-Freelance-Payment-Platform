@@ -69,6 +69,30 @@ export function buildContentAddressedKey(prefix: string, data: Buffer): { key: s
   return { key: `${safePrefix}/${sha256}`, sha256 };
 }
 
+export interface InlineDataUrl {
+  buffer: Buffer;
+  contentType: string;
+}
+
+export function parseInlineDataUrl(value: string): InlineDataUrl | null {
+  if (!value.startsWith("data:")) return null;
+  const comma = value.indexOf(",");
+  if (comma < 0) return null;
+  const meta = value.slice(5, comma);
+  const payload = value.slice(comma + 1);
+  const parts = meta.split(";");
+  const contentType = parts[0] || "application/octet-stream";
+  const base64 = parts.includes("base64");
+  try {
+    const buffer = base64
+      ? Buffer.from(payload, "base64")
+      : Buffer.from(decodeURIComponent(payload), "utf8");
+    return { buffer, contentType };
+  } catch {
+    return null;
+  }
+}
+
 export class LocalFilesystemBlobStorage implements BlobStorage {
   constructor(private readonly rootDir: string) {}
 

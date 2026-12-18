@@ -360,6 +360,13 @@ impl ReputationContract {
             .ok_or(ReputationError::NotInitialized)
     }
 
+    /// Read any queued escrow-contract rotation (view).
+    pub fn pending_escrow_contract(env: Env) -> Option<PendingEscrowContract> {
+        env.storage()
+            .instance()
+            .get(&DataKey::PendingEscrowContract)
+    }
+
     /// Submit a rating after a job completes.
     ///
     /// Verifies with the escrow contract that the job is completed and that the

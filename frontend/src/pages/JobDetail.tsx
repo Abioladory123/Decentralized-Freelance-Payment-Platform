@@ -66,9 +66,6 @@ import {
   fetchJob,
   linkDisputeId,
   requestDisputeResolve,
-  requestMilestoneChanges,
-  resubmitMilestone,
-  submitMilestone,
   submitRating as recordRating,
   uploadJobMilestoneDeliverable,
   replaceJobMilestoneDeliverable,
@@ -1034,67 +1031,6 @@ export default function JobDetail() {
       return;
     }
     setSelectedFile(file);
-  }
-
-  async function handleSubmitMilestone(milestoneId: string) {
-    if (!publicKey) return;
-    setMilestoneActionError(null);
-    setMilestoneActionBusy(true);
-    try {
-      const token = await authenticate(publicKey, signMessage);
-      await submitMilestone(milestoneId, token);
-      if (offChainJob?.id) await loadJobDeliverables(offChainJob.id);
-    } catch (err) {
-      setMilestoneActionError(
-        err instanceof Error ? err.message : "Failed to submit milestone",
-      );
-    } finally {
-      setMilestoneActionBusy(false);
-    }
-  }
-
-  async function handleRequestChanges(e: React.FormEvent, milestoneId: string) {
-    e.preventDefault();
-    if (!publicKey || !changeRequestReason.trim()) return;
-    setMilestoneActionError(null);
-    setMilestoneActionBusy(true);
-    try {
-      const token = await authenticate(publicKey, signMessage);
-      await requestMilestoneChanges(milestoneId, token, {
-        reason: changeRequestReason.trim(),
-      });
-      setChangeRequestIndex(null);
-      setChangeRequestReason("");
-      if (offChainJob?.id) await loadJobDeliverables(offChainJob.id);
-    } catch (err) {
-      setMilestoneActionError(
-        err instanceof Error ? err.message : "Failed to request changes",
-      );
-    } finally {
-      setMilestoneActionBusy(false);
-    }
-  }
-
-  async function handleResubmitMilestone(e: React.FormEvent, milestoneId: string) {
-    e.preventDefault();
-    if (!publicKey) return;
-    setMilestoneActionError(null);
-    setMilestoneActionBusy(true);
-    try {
-      const token = await authenticate(publicKey, signMessage);
-      await resubmitMilestone(milestoneId, token, {
-        note: resubmitNote.trim() || undefined,
-      });
-      setResubmitIndex(null);
-      setResubmitNote("");
-      if (offChainJob?.id) await loadJobDeliverables(offChainJob.id);
-    } catch (err) {
-      setMilestoneActionError(
-        err instanceof Error ? err.message : "Failed to resubmit milestone",
-      );
-    } finally {
-      setMilestoneActionBusy(false);
-    }
   }
 
   async function handleUploadDeliverable(e: React.FormEvent, milestoneIndex: number) {

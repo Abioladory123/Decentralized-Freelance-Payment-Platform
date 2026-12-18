@@ -214,7 +214,11 @@ describe("Indexer Alerting System (Issue #306, #540)", () => {
       (_url: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) =>
         new Promise<Response>((_resolve, reject) => {
           init?.signal?.addEventListener("abort", () => {
-            reject(new DOMException("The operation was aborted", "AbortError"));
+            reject(
+              Object.assign(new Error("The operation was aborted"), {
+                name: "AbortError",
+              }),
+            );
           });
         }),
     );

@@ -92,7 +92,7 @@ afterEach(() => {
 
 describe("PostJob asset picker", () => {
   it("disables an asset with no configured SAC and defaults to one that has one", async () => {
-    await renderWithEnv({ VITE_XLM_CONTRACT_ID: "CXLM" });
+    await renderWithEnv({ VITE_XLM_CONTRACT_ID: "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC" });
 
     const select = screen.getByRole("combobox", { name: /Payment asset/i });
     // XLM is configured on this build, so it becomes the default…
@@ -107,7 +107,7 @@ describe("PostJob asset picker", () => {
     expect(bySymbol("USDC").textContent).toContain("not configured");
 
     // The configured token is shown and no misconfiguration alert is raised.
-    expect(screen.getByText("CXLM")).toBeTruthy();
+    expect(screen.getByText("CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC")).toBeTruthy();
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
@@ -144,7 +144,7 @@ describe("PostJob skills", () => {
     h.escrow.createAndFund.mockResolvedValue({ id: 1n, hash: "HASH" });
     h.api.createJob.mockResolvedValue({ id: "job-1" });
 
-    await renderWithEnv({ VITE_XLM_CONTRACT_ID: "CXLM" });
+    await renderWithEnv({ VITE_XLM_CONTRACT_ID: "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC" });
     fireEvent.change(screen.getByLabelText(/Title/), { target: { value: "Landing page" } });
     fireEvent.change(screen.getByLabelText(/Description/), {
       target: { value: "A longer description of the work" },
@@ -274,7 +274,7 @@ describe("PostJob fiat estimates (#363)", () => {
   });
 
   it("shows an estimated fiat value under each milestone amount", async () => {
-    await renderWithRates({ VITE_XLM_CONTRACT_ID: "CXLM" });
+    await renderWithRates({ VITE_XLM_CONTRACT_ID: "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC" });
 
     fireEvent.change(screen.getByLabelText(/Amount #1/), { target: { value: "10" } });
 
@@ -284,7 +284,7 @@ describe("PostJob fiat estimates (#363)", () => {
   });
 
   it("shows the total budget in token units and estimated USD, updating live", async () => {
-    await renderWithRates({ VITE_XLM_CONTRACT_ID: "CXLM" });
+    await renderWithRates({ VITE_XLM_CONTRACT_ID: "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC" });
 
     fireEvent.change(screen.getByLabelText(/Amount #1/), { target: { value: "10" } });
 
@@ -308,7 +308,7 @@ describe("PostJob fiat estimates (#363)", () => {
 
   it("hides the estimate for an asset with no rate without breaking the form", async () => {
     // USDC is configured but the mocked feed has no USDC rate.
-    await renderWithRates({ VITE_USDC_CONTRACT_ID: "CUSDC" });
+    await renderWithRates({ VITE_USDC_CONTRACT_ID: "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA" });
 
     fireEvent.change(screen.getByLabelText(/Amount #1/), { target: { value: "10" } });
 
@@ -357,7 +357,7 @@ describe("PostJob milestone deadline validation (Issue #255)", () => {
     h.api.createJob.mockResolvedValueOnce({ id: "job-10" });
     h.api.linkEscrowId.mockResolvedValueOnce({});
 
-    await renderWithEnv({ VITE_USDC_CONTRACT_ID: "CUSDC" });
+    await renderWithEnv({ VITE_USDC_CONTRACT_ID: "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA" });
 
     // Fill form
     fireEvent.change(screen.getByLabelText(/Title/), { target: { value: "Test Job" } });
@@ -449,7 +449,7 @@ describe("PostJob escrow recovery state machine (#509)", () => {
       },
     );
 
-    await renderWithEnv({ VITE_XLM_CONTRACT_ID: "CXLM" });
+    await renderWithEnv({ VITE_XLM_CONTRACT_ID: "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC" });
     await fillValidForm();
     fireEvent.click(screen.getByRole("button", { name: /Create & Fund Escrow/ }));
 
@@ -478,7 +478,7 @@ describe("PostJob escrow recovery state machine (#509)", () => {
     h.escrow.fundEscrow.mockResolvedValue({ hash: "FUNDHASH2", result: undefined });
     h.api.createJob.mockResolvedValue({ id: "job-12" });
 
-    await renderWithEnv({ VITE_XLM_CONTRACT_ID: "CXLM" });
+    await renderWithEnv({ VITE_XLM_CONTRACT_ID: "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC" });
     expect(await screen.findByText(/Incomplete escrow funding detected/i)).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "Resume Funding & Linking" }));
@@ -502,7 +502,7 @@ describe("PostJob escrow recovery state machine (#509)", () => {
     h.escrow.getEscrow.mockResolvedValue({ status: "Active" });
     h.api.createJob.mockResolvedValue({ id: "job-12" });
 
-    await renderWithEnv({ VITE_XLM_CONTRACT_ID: "CXLM" });
+    await renderWithEnv({ VITE_XLM_CONTRACT_ID: "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC" });
     fireEvent.click(await screen.findByRole("button", { name: "Resume Funding & Linking" }));
 
     await waitFor(() => expect(h.api.linkEscrowId).toHaveBeenCalledWith("job-12", 12, "AUTH_TOKEN"));
@@ -515,7 +515,7 @@ describe("PostJob escrow recovery state machine (#509)", () => {
       JSON.stringify(pendingRecord({ stage: "funded", dbJobId: "job-99" })),
     );
 
-    await renderWithEnv({ VITE_XLM_CONTRACT_ID: "CXLM" });
+    await renderWithEnv({ VITE_XLM_CONTRACT_ID: "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC" });
     fireEvent.click(await screen.findByRole("button", { name: "Resume Linking" }));
 
     await waitFor(() => expect(h.api.linkEscrowId).toHaveBeenCalledWith("job-99", 12, "AUTH_TOKEN"));
@@ -532,7 +532,7 @@ describe("PostJob escrow recovery state machine (#509)", () => {
     );
     h.api.fetchJobByEscrow.mockResolvedValue({ id: "job-existing" });
 
-    await renderWithEnv({ VITE_XLM_CONTRACT_ID: "CXLM" });
+    await renderWithEnv({ VITE_XLM_CONTRACT_ID: "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC" });
     fireEvent.click(await screen.findByRole("button", { name: "Resume Linking" }));
 
     await waitFor(() => expect(h.api.fetchJobByEscrow).toHaveBeenCalledWith(12n));
@@ -546,7 +546,7 @@ describe("PostJob escrow recovery state machine (#509)", () => {
     h.api.createJob.mockResolvedValue({ id: "job-created" });
     h.api.linkEscrowId.mockRejectedValueOnce(new Error("link temporary failure"));
 
-    await renderWithEnv({ VITE_XLM_CONTRACT_ID: "CXLM" });
+    await renderWithEnv({ VITE_XLM_CONTRACT_ID: "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC" });
     await fillValidForm();
     fireEvent.click(screen.getByRole("button", { name: /Create & Fund Escrow/ }));
 
@@ -569,7 +569,7 @@ describe("PostJob escrow recovery state machine (#509)", () => {
     localStorage.setItem("postjob_pending_escrow", JSON.stringify(pendingRecord({ wallet: "GOTHER" })));
     h.wallet.publicKey = "GCLIENT";
 
-    await renderWithEnv({ VITE_XLM_CONTRACT_ID: "CXLM" });
+    await renderWithEnv({ VITE_XLM_CONTRACT_ID: "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC" });
 
     expect(screen.queryByText(/Unlinked escrow detected/i)).toBeNull();
   });

@@ -2881,7 +2881,7 @@ mod lifecycle_properties {
             let initial_client = funded + 100_000;
             StellarAssetClient::new(&env, &token).mint(&client, &initial_client);
 
-            let escrow = env.register(EscrowContract, ());
+            let escrow = env.register(EscrowContract, (&admin,));
             let c = EscrowContractClient::new(&env, &escrow);
             c.init(&admin, &Address::generate(&env));
             let id = c.create(

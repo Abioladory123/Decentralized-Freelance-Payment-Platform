@@ -11,6 +11,8 @@ import {
   type DeliverableInput,
   type ReplaceDeliverableInput,
 } from "../lib/deliverables";
+import { listMilestoneChangeRequests } from "../lib/milestoneLifecycle";
+import { getArbitratorPanel } from "../lib/arbitratorPanel";
 
 export const milestonesRouter = Router();
 
@@ -51,7 +53,7 @@ milestonesRouter.post(
         callerAddress: res.locals.stellarAddress,
         input: req.body as ReplaceDeliverableInput,
       });
-      res.json(result);
+      res.status(201).json(deliverable);
     } catch (err) {
       next(err);
     }

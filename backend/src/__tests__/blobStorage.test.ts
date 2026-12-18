@@ -60,6 +60,7 @@ vi.mock("../db", () => {
   };
   const jobObj = {
     id: "job-1",
+    status: "ACTIVE",
     client: { stellarAddress: h.client },
     freelancer: { stellarAddress: h.freelancer },
   };
@@ -135,6 +136,22 @@ vi.mock("../db", () => {
                 ...data,
               };
               h.evidenceRows.push(row);
+              return row;
+            },
+          },
+          deliverable: {
+            findFirst: async () =>
+              h.deliverableRows.length > 0
+                ? h.deliverableRows[h.deliverableRows.length - 1]
+                : null,
+            create: async ({ data }: { data: any }) => {
+              const row = {
+                id: `del-${++h.seq}`,
+                createdAt: new Date(),
+                uploadedBy: { stellarAddress: h.callerAddress },
+                ...data,
+              };
+              h.deliverableRows.push(row);
               return row;
             },
           },

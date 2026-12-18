@@ -44,11 +44,15 @@ vi.mock("../lib/stellar", () => ({
   getTransactionHashFromXdr: vi.fn(() => "mock-tx-hash"),
 }));
 
-vi.mock("@stellar/stellar-sdk", () => ({
-  TransactionBuilder: { fromXDR: vi.fn(() => ({})) },
-  SorobanRpc: { Api: { GetTransactionStatus: { SUCCESS: "SUCCESS", NOT_FOUND: "NOT_FOUND" } } },
-  xdr: {},
-}));
+vi.mock("@stellar/stellar-sdk", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@stellar/stellar-sdk")>();
+  return {
+    ...actual,
+    TransactionBuilder: { fromXDR: vi.fn(() => ({})) },
+    SorobanRpc: { Api: { GetTransactionStatus: { SUCCESS: "SUCCESS", NOT_FOUND: "NOT_FOUND" } } },
+    xdr: {},
+  };
+});
 
 import { ContractReadError, SubmissionError } from "../lib/errors";
 import { TransactionBuilder } from "@stellar/stellar-sdk";
