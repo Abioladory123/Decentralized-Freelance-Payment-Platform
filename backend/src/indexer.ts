@@ -86,6 +86,7 @@ import {
   buildApprovalProgress,
   mapChainDisputeStatus,
 } from "./lib/disputeStatus";
+import { fetchOnChainDispute } from "./lib/disputeVerification";
 import { getSloSample } from "./lib/slo";
 
 /** Re-exported for callers (and tests) that work with raw contract events. */
@@ -942,6 +943,10 @@ export async function dispatchEvent(
         store as unknown as DisputeLifecycleStores,
         data,
         event.txHash ?? null,
+        async (disputeId) => {
+          const onChain = await fetchOnChainDispute(disputeId);
+          return typeof onChain?.reason === "string" ? onChain.reason : null;
+        },
       );
       break;
     case "approved":
@@ -1947,6 +1952,7 @@ export async function handleRaised(
   db: DisputeLifecycleStores,
   data: Record<string, unknown>,
   txHash: string | null = null,
+  fetchReason?: (disputeId: bigint) => Promise<string | null>,
 ): Promise<void> {
   const escrowId = asBigInt(data.escrow_id);
   const disputeId = asBigInt(data.dispute_id);
@@ -1955,13 +1961,37 @@ export async function handleRaised(
   const job = await db.job.findUnique({ where: { escrowId } });
   if (!job) return;
 
+  const disputeStore = db.dispute as unknown as {
+    findUnique?: (args: {
+      where: { jobId: string };
+      select?: { reason?: boolean };
+    }) => Promise<{ reason?: string | null } | null>;
+  };
+  const existing =
+    typeof disputeStore.findUnique === "function"
+      ? await disputeStore.findUnique({
+          where: { jobId: job.id },
+          select: { reason: true },
+        })
+      : null;
+  const existingReason = typeof existing?.reason === "string" ? existing.reason.trim() : "";
+
+  let resolvedReason = typeof data.reason === "string" ? data.reason.trim() : "";
+  if (!resolvedReason && !existingReason && fetchReason) {
+    try {
+      resolvedReason = (await fetchReason(disputeId))?.trim() ?? "";
+    } catch {
+      resolvedReason = "";
+    }
+  }
+
   await db.dispute.upsert({
     where: { jobId: job.id },
     create: {
       onChainId: disputeId,
       jobId: job.id,
       raisedByAddress: String(data.raised_by ?? ""),
-      reason: "",
+      reason: resolvedReason,
       // `raised` is the confirmation; a row created here is real, not PENDING.
       status: "RAISED",
       ...(txHash ? { raiseTxHash: txHash } : {}),
@@ -1970,6 +2000,8 @@ export async function handleRaised(
       onChainId: disputeId,
       raisedByAddress: String(data.raised_by ?? ""),
       status: "RAISED",
+      // Preserve an authoritative off-chain reason, but backfill blank rows (#529).
+      ...(!existingReason && resolvedReason ? { reason: resolvedReason } : {}),
       ...(txHash ? { raiseTxHash: txHash } : {}),
     },
   });

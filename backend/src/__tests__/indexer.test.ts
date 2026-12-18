@@ -1695,6 +1695,9 @@ class FakeDisputeStore implements DisputeLifecycleStores {
   };
 
   dispute = {
+    findUnique: async ({ where }: { where: { jobId: string } }) => {
+      return this.disputes.get(where.jobId) ?? null;
+    },
     upsert: async ({
       where,
       create,
@@ -1851,6 +1854,51 @@ describe("dispute lifecycle events", () => {
       onChainId: 3n,
       reason: "Milestone never delivered",
     });
+  });
+
+  it("records the reason from the raised event when raised directly on-chain (#529)", async () => {
+    const db = new FakeDisputeStore();
+    db.seedJob(7n);
+
+    await handleRaised(db, { ...raised(), reason: "Direct wallet dispute" });
+
+    expect(db.disputeRows()).toHaveLength(1);
+    expect(db.disputeRows()[0]).toMatchObject({
+      onChainId: 3n,
+      reason: "Direct wallet dispute",
+      status: "RAISED",
+    });
+  });
+
+  it("falls back to on-chain dispute lookup when a legacy raised event omits reason (#529)", async () => {
+    const db = new FakeDisputeStore();
+    db.seedJob(7n);
+
+    await handleRaised(db, raised(), null, async (id) =>
+      id === 3n ? "Reason fetched from chain" : null,
+    );
+
+    expect(db.disputeRows()).toHaveLength(1);
+    expect(db.disputeRows()[0]).toMatchObject({
+      onChainId: 3n,
+      reason: "Reason fetched from chain",
+      status: "RAISED",
+    });
+  });
+
+  it("does not overwrite an existing non-empty off-chain reason, but backfills a blank one on replay (#529)", async () => {
+    const db = new FakeDisputeStore();
+    db.seedJob(7n);
+    db.seedIntentRow(7n, "Authoritative off-chain reason");
+
+    await handleRaised(db, { ...raised(), reason: "Different event reason" });
+    expect(db.disputeRows()[0].reason).toBe("Authoritative off-chain reason");
+
+    const dbBlank = new FakeDisputeStore();
+    dbBlank.seedJob(7n);
+    dbBlank.seedIntentRow(7n, "");
+    await handleRaised(dbBlank, { ...raised(), reason: "Backfilled on replay" });
+    expect(dbBlank.disputeRows()[0].reason).toBe("Backfilled on replay");
   });
 
   it("closes an UNDER_REVIEW dispute too (an arbitrator had started)", async () => {
